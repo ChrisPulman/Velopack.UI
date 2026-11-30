@@ -6,7 +6,7 @@
 
   <ItemGroup>
     <PackageVersion Include="AWSSDK.S3" Version="4.0.104.8" />
-    <PackageVersion Include="CrissCross.WPF.UI" Version="5.0.2" />
+    <PackageVersion Include="CrissCross.WPF.UI" Version="6.0.0" />
     <PackageVersion Include="FluentValidation" Version="12.2.0" />
     <PackageVersion Include="gong-wpf-dragdrop" Version="4.0.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.403" />
