@@ -5,12 +5,28 @@
 // </copyright>
 
 using System.IO;
+using System.Collections.ObjectModel;
 
 namespace Velopack.UI.Tests;
 
 /// <summary>Verifies local package staging and legacy project settings.</summary>
 public sealed class VelopackModelTests
 {
+    /// <summary>Verifies directories sort first and equal names retain their original order.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task OrderFileList_PreservesStableOrder()
+    {
+        var first = new ItemLink { Filename = "same.txt" };
+        var second = new ItemLink { Filename = "same.txt" };
+        var folder = new ItemLink { Filename = "folder", IsDirectory = true };
+        var result = VelopackModel.OrderFileList(new ObservableCollection<ItemLink> { first, folder, second });
+
+        await Assert.That(ReferenceEquals(result[0], folder)).IsTrue();
+        await Assert.That(ReferenceEquals(result[1], first)).IsTrue();
+        await Assert.That(ReferenceEquals(result[2], second)).IsTrue();
+    }
+
     /// <summary>Verifies rebuilding staging preserves release artifacts required for subsequent delta builds.</summary>
     /// <returns>A task that completes after the assertions.</returns>
     [Test]
@@ -26,17 +42,18 @@ public sealed class VelopackModelTests
             var releases = Path.Combine(directory, "Releases");
             Directory.CreateDirectory(Path.Combine(staging, "nested"));
             Directory.CreateDirectory(releases);
-            File.WriteAllText(Path.Combine(staging, "nested", "stale.dll"), "old build");
+            await File.WriteAllTextAsync(Path.Combine(staging, "nested", "stale.dll"), "old build");
             var release = Path.Combine(releases, "Sample-1.0.0-full.nupkg");
-            File.WriteAllText(release, "previous release");
+            await File.WriteAllTextAsync(release, "previous release");
 
             model.ClearPackageFilesDirectory();
 
             await Assert.That(model.PackageFilesOutputPath).IsEqualTo(staging);
             await Assert.That(model.VelopackOutputPath).IsEqualTo(releases);
             await Assert.That(Directory.Exists(staging)).IsTrue();
-            await Assert.That(Directory.EnumerateFileSystemEntries(staging).Any()).IsFalse();
-            await Assert.That(File.ReadAllText(release)).IsEqualTo("previous release");
+            using var stagedEntries = Directory.EnumerateFileSystemEntries(staging).GetEnumerator();
+            await Assert.That(stagedEntries.MoveNext()).IsFalse();
+            await Assert.That(await File.ReadAllTextAsync(release)).IsEqualTo("previous release");
         }
         finally
         {

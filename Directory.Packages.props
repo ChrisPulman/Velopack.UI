@@ -2,11 +2,12 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <VelopackVersion>1.2.161</VelopackVersion>
+    <RoslynAnalysersVersion>5.6.2</RoslynAnalysersVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageVersion Include="AWSSDK.S3" Version="4.0.104.8" />
-    <PackageVersion Include="CrissCross.WPF.UI" Version="5.0.2" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.100" />
+    <PackageVersion Include="CrissCross.WPF.UI" Version="6.1.0" />
     <PackageVersion Include="FluentValidation" Version="12.2.0" />
     <PackageVersion Include="gong-wpf-dragdrop" Version="4.0.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
@@ -15,9 +16,11 @@
     <PackageVersion Include="Octokit" Version="14.0.0" />
     <PackageVersion Include="ReactiveUI.Primitives" Version="11.1.0" />
     <PackageVersion Include="ReactiveUI.SourceGenerators" Version="7.2.0" />
-    <PackageVersion Include="Roslynator.Analyzers" Version="5.1.0" />
-    <PackageVersion Include="stylecop.analyzers" Version="1.2.0-beta.556" />
-    <PackageVersion Include="TUnit" Version="1.95.0" />
+    <PackageVersion Include="TUnit" Version="1.95.2" />
     <PackageVersion Include="Velopack" Version="$(VelopackVersion)" />
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.1.0" />
+    <PackageVersion Include="StyleSharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
+    <PackageVersion Include="PerformanceSharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
+    <PackageVersion Include="SecuritySharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
   </ItemGroup>
 </Project>

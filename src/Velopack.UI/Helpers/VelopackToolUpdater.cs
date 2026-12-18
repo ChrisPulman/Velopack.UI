@@ -13,7 +13,7 @@ namespace Velopack.UI.Helpers;
 /// <summary>Prepares the global packaging tool once for concurrent startup and packaging callers.</summary>
 internal sealed class VelopackToolUpdater
 {
-    private readonly object gate = new();
+    private readonly Lock gate = new();
     private readonly string targetVersion;
     private readonly Func<IReadOnlyList<string>, Task<ToolProcessResult>> execute;
     private Task? readiness;
@@ -29,8 +29,7 @@ internal sealed class VelopackToolUpdater
 
     /// <summary>Gets the shared application tool updater.</summary>
     internal static VelopackToolUpdater Shared { get; } = new(
-        typeof(VelopackToolUpdater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Single(attribute => attribute.Key == "VelopackToolVersion").Value!,
+        GetToolVersion(),
         RunDotnetAsync);
 
     /// <summary>Shares in-progress preparation and retries a previous failed attempt.</summary>
@@ -46,6 +45,25 @@ internal sealed class VelopackToolUpdater
 
             return this.readiness;
         }
+    }
+
+    private static string GetToolVersion()
+    {
+        string? version = null;
+        foreach (var attribute in typeof(VelopackToolUpdater).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+        {
+            if (attribute.Key == "VelopackToolVersion")
+            {
+                if (version is not null)
+                {
+                    throw new InvalidOperationException("Multiple tool versions were specified.");
+                }
+
+                version = attribute.Value;
+            }
+        }
+
+        return version ?? throw new InvalidOperationException("No tool version was specified.");
     }
 
     private static async Task<ToolProcessResult> RunDotnetAsync(IReadOnlyList<string> arguments)

@@ -52,13 +52,13 @@ public sealed class PathFolderHelperTests
         Directory.CreateDirectory(directory);
         try
         {
-            File.WriteAllText(Path.Combine(directory, "app.velo"), "existing project");
-            File.WriteAllText(Path.Combine(directory, "app_0.velo"), "existing copy");
+            await File.WriteAllTextAsync(Path.Combine(directory, "app.velo"), "existing project");
+            await File.WriteAllTextAsync(Path.Combine(directory, "app_0.velo"), "existing copy");
 
             var result = PathFolderHelper.GetCorrectFilepath(directory, "app", "velo");
 
             await Assert.That(result).IsEqualTo(Path.Combine(directory, "app_1.velo"));
-            await Assert.That(File.ReadAllText(Path.Combine(directory, "app.velo"))).IsEqualTo("existing project");
+            await Assert.That(await File.ReadAllTextAsync(Path.Combine(directory, "app.velo"))).IsEqualTo("existing project");
         }
         finally
         {

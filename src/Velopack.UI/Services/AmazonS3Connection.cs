@@ -137,10 +137,20 @@ public partial class AmazonS3Connection : WebConnectionBase
 
     /// <summary>Resolves the configured display name to an Amazon region.</summary>
     /// <returns>The matching region, or null when the configuration is invalid.</returns>
-    internal RegionEndpoint? GetRegion() =>
-        RegionEndpoint.EnumerableAllRegions.FirstOrDefault(r => r.DisplayName == this.RegionName);
+    internal RegionEndpoint? GetRegion()
+    {
+        foreach (var region in RegionEndpoint.EnumerableAllRegions)
+        {
+            if (region.DisplayName == this.RegionName)
+            {
+                return region;
+            }
+        }
 
-    private class Validator : AbstractValidator<AmazonS3Connection>
+        return null;
+    }
+
+    private sealed class Validator : AbstractValidator<AmazonS3Connection>
     {
         public Validator()
         {
@@ -148,7 +158,7 @@ public partial class AmazonS3Connection : WebConnectionBase
             this.RuleFor(c => c.RegionName).NotEmpty();
             this.RuleFor(c => c.SecretAccessKey).NotEmpty();
             this.RuleFor(c => c.AccessKey).NotEmpty();
-            this.RuleFor(c => c.BucketName).Must(CheckBucketName).WithState(x => "Bucket Name not valid ! See Amazon SDK documentation");
+            this.RuleFor(c => c.BucketName).Must(CheckBucketName).WithState(static x => "Bucket Name not valid ! See Amazon SDK documentation");
         }
 
         private static bool CheckBucketName(string? bucketName) => !string.IsNullOrWhiteSpace(bucketName) && !bucketName.Contains(' ');

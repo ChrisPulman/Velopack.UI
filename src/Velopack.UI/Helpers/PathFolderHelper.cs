@@ -5,9 +5,8 @@
 // </copyright>
 
 using System.IO;
-using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using System.Text;
 using System.Windows;
 
 namespace Velopack.UI.Helpers;
@@ -108,7 +107,7 @@ internal static class PathFolderHelper
     /// <returns>The display version for the running application.</returns>
     internal static string GetProgramVersion()
     {
-        var ver = Assembly.GetExecutingAssembly()
+        var ver = typeof(PathFolderHelper).Assembly
                          .GetName()
                          .Version;
 
@@ -129,7 +128,7 @@ internal static class PathFolderHelper
                 var jsonString = File.ReadAllText(path);
                 var p = JsonSerializer.Deserialize<Preference>(jsonString) ?? new Preference();
 
-                var temp = p.LastOpenedProject.ToList();
+                var temp = new List<string>(p.LastOpenedProject);
 
                 p.LastOpenedProject.Clear();
 
@@ -173,8 +172,16 @@ internal static class PathFolderHelper
     /// <returns>The sanitized file name.</returns>
     internal static string ValidateFilename(string filename)
     {
-        var invalidChars = Regex.Escape(new string(Path.GetInvalidFileNameChars()));
-        var invalidReStr = $@"([{invalidChars}]*\.+$)|([{invalidChars}]+)";
-        return Regex.Replace(filename, invalidReStr, string.Empty);
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var result = new StringBuilder(filename.Length);
+        foreach (var character in filename)
+        {
+            if (Array.IndexOf(invalidChars, character) < 0)
+            {
+                result.Append(character);
+            }
+        }
+
+        return result.ToString().TrimEnd('.');
     }
 }

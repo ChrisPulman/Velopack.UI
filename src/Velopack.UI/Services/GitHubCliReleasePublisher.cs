@@ -114,7 +114,10 @@ internal static class GitHubCliReleasePublisher
             tagName,
         };
 
-        args.AddRange(files.Select(Path.GetFullPath));
+        foreach (var file in files)
+        {
+            args.Add(Path.GetFullPath(file));
+        }
         args.AddRange(["--repo", repositorySelector, "--title", releaseName, "--notes", $"Velopack release {tagName}."]);
 
         if (connection.Draft)
@@ -139,7 +142,10 @@ internal static class GitHubCliReleasePublisher
             tagName,
         };
 
-        args.AddRange(files.Select(Path.GetFullPath));
+        foreach (var file in files)
+        {
+            args.Add(Path.GetFullPath(file));
+        }
         args.AddRange(["--repo", repositorySelector, "--clobber"]);
 
         return RunGhCheckedAsync(args, TimeSpan.FromMinutes(30), "GitHub release upload failed", cancellationToken);
@@ -227,8 +233,10 @@ internal static class GitHubCliReleasePublisher
 
     private readonly record struct ProcessResult(int ExitCode, string StandardOutput, string StandardError)
     {
-        public string CombinedOutput => string.Join(
-            Environment.NewLine,
-            new[] { this.StandardError, this.StandardOutput }.Where(output => !string.IsNullOrWhiteSpace(output))).Trim();
+        public string CombinedOutput => string.IsNullOrWhiteSpace(this.StandardError)
+            ? this.StandardOutput.Trim()
+            : string.IsNullOrWhiteSpace(this.StandardOutput)
+                ? this.StandardError.Trim()
+                : string.Concat(this.StandardError, Environment.NewLine, this.StandardOutput).Trim();
     }
 }

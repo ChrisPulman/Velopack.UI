@@ -30,9 +30,9 @@ public sealed class FileAssociationHelperTests
             var project = Path.Combine(directory, "My Project.VELO");
             var secondProject = Path.Combine(directory, "Second.velo");
             var unrelated = Path.Combine(directory, "notes.txt");
-            File.WriteAllText(project, "{}");
-            File.WriteAllText(secondProject, "{}");
-            File.WriteAllText(unrelated, "notes");
+            await File.WriteAllTextAsync(project, "{}");
+            await File.WriteAllTextAsync(secondProject, "{}");
+            await File.WriteAllTextAsync(unrelated, "notes");
 
             var result = FileAssociationHelper.GetProjectFileArgument([
                 "--some-switch",
@@ -43,7 +43,7 @@ public sealed class FileAssociationHelperTests
             ]);
 
             await Assert.That(result).IsEqualTo(Path.GetFullPath(project));
-            await Assert.That(File.ReadAllText(project)).IsEqualTo("{}");
+            await Assert.That(await File.ReadAllTextAsync(project)).IsEqualTo("{}");
         }
         finally
         {

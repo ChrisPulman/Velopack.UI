@@ -335,7 +335,7 @@
                                         Margin="4"
                                         BoxSize="22"
                                         Checked="{Binding UseSimplySign}"
-                                        Text="SafeSign cloud signing" />
+                                        Text="SafeSign signing" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN PROVIDER" />
                                     <ui:ComboBox ItemsSource="{Binding SafeSignProviders}" SelectedItem="{Binding SafeSignProvider}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN.EXE FULL PATH" />
@@ -363,6 +363,14 @@
 
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN TIMESTAMP URL" />
                                     <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignTimestampUrl, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="FILE HASH" />
+                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignHash}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="TIMESTAMP HASH" />
+                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignTimestampHash}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SIGNATURE DESCRIPTION (OPTIONAL)" />
+                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignDescription, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SIGNATURE DESCRIPTION URL (OPTIONAL)" />
+                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignDescriptionUrl, UpdateSourceTrigger=PropertyChanged}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN SESSION ENVIRONMENT (NOT SAVED)" />
                                     <ui:TextBox
                                         MinHeight="72"
@@ -372,6 +380,12 @@
                                         TextWrapping="Wrap"
                                         VerticalScrollBarVisibility="Auto" />
                                     <ui:TextBlock Margin="4" Text="One NAME=value per line. Provider credentials and options apply only to this signing session." TextWrapping="Wrap" />
+                                    <ui:CheckBoxModern Margin="4" BoxSize="22"
+                                        Checked="{Binding SafeSignSkipPackageContents}"
+                                        Text="Sign NuGet archives without signing files inside them" />
+                                    <ui:Button Margin="4"
+                                        Command="{Binding DataContext.SignSafeSignCopyCommand, ElementName=mainView}"
+                                        Content="Sign a copy of a file" />
 
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SIGN PARAMS" />
                                     <ui:TextBox Background="{x:Null}" Text="{Binding SignParams, UpdateSourceTrigger=PropertyChanged}" />
@@ -408,18 +422,9 @@
                                             Content="Browse" />
                                     </ui:StackPanel>
 
-                                    <ui:StackPanel Margin="0,4" Orientation="Horizontal">
-                                        <ui:CheckBoxModern
-                                            Width="198"
-                                            Margin="4"
-                                            BoxSize="22"
-                                            Checked="{Binding MsiDeploymentTool}"
-                                            Text="MSI Deployment Tool" />
-                                        <ui:StackPanel Width="198">
-                                            <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="MSI TOOL VERSION" />
-                                            <ui:TextBox Background="{x:Null}" Text="{Binding MsiDeploymentToolVersion, UpdateSourceTrigger=PropertyChanged}" />
-                                        </ui:StackPanel>
-                                    </ui:StackPanel>
+                                    <ui:CheckBoxModern Margin="4" BoxSize="22"
+                                        Checked="{Binding GenerateMsi}"
+                                        Text="Generate MSI installer" />
                                 </ui:StackPanel>
                             </ui:GroupBox>
 

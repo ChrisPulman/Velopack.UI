@@ -3,9 +3,9 @@
     <File Path="../.editorconfig" />
     <File Path="../.gitignore" />
     <File Path="../Directory.Build.props" />
+    <File Path="../Directory.Packages.props" />
     <File Path="../LICENSE" />
     <File Path="../README.md" />
-    <File Path="../stylecop.json" />
     <File Path="../version.json" />
   </Folder>
   <Project Path="Velopack.UI.Tests/Velopack.UI.Tests.csproj" />
