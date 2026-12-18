@@ -42,6 +42,15 @@ public partial class WebConnectionEdit
         }
     }
 
-    private void Hyperlink_Click(object sender, RoutedEventArgs e) =>
-        Process.Start("http://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-s3-bucket-naming-requirements.html");
+    private void Hyperlink_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Unable to open the bucket naming guide: {ex.Message}", "Bucket naming guide", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
 }

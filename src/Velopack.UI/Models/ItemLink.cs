@@ -289,15 +289,21 @@ public partial class ItemLink : CrissCross.RxObject
 
     private static string? GetDirectoryName(string relativeOutputPath)
     {
-        var directories = relativeOutputPath.Split(new List<char> { Path.DirectorySeparatorChar }.ToArray(), StringSplitOptions.RemoveEmptyEntries);
+        var directories = relativeOutputPath.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
 
-        return directories.LastOrDefault();
+        return directories.Length > 0 ? directories[^1] : null;
     }
 
     private void SetDirectoryInfo(string folderPath)
     {
         var dirInfo = new DirectoryInfo(folderPath);
         this.LastEdit = dirInfo.LastWriteTime.ToString();
-        this.FileDimension = dirInfo.EnumerateFiles("*.*", SearchOption.AllDirectories).Sum(fi => fi.Length);
+        long size = 0;
+        foreach (var file in dirInfo.EnumerateFiles("*.*", SearchOption.AllDirectories))
+        {
+            size = checked(size + file.Length);
+        }
+
+        this.FileDimension = size;
     }
 }

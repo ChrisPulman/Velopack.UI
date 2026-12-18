@@ -30,10 +30,10 @@ public partial class MainWindow
         this.InitializeComponent();
         this.WhenActivated((MultipleDisposable _) => this.NavigateToView(typeof(MainViewModel)));
 
-        this.Closing += this.OnClosing;
+        this.Closing += OnClosing;
     }
 
-    private void OnClosing(object? sender, CancelEventArgs e)
+    private static void OnClosing(object? sender, CancelEventArgs e)
     {
         var vm = Locator.Current.GetService<MainViewModel>();
         if (vm?.IsBusy == true)

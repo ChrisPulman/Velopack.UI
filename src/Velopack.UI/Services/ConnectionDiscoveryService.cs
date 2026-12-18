@@ -22,21 +22,34 @@ public class ConnectionDiscoveryService : IConnectionDiscoveryService
     /// </summary>
     /// <value>The available connections.</value>
     /// <remarks>This will cache all available connections on first request.</remarks>
-    public IEnumerable<WebConnectionBase> AvailableConnections =>
-        this.availableConnections?.Values ??
-        (this.availableConnections =
-            Assembly
-                .GetExecutingAssembly()
-                .GetExportedTypes()
-                .Where(type =>
-                    type.IsClass &&
-                    !type.IsAbstract &&
-                    typeof(WebConnectionBase).IsAssignableFrom(type) &&
-                    type != typeof(VelopackModel) && // exclude model to avoid recursion
-                    type.Name.EndsWith("Connection", StringComparison.Ordinal))
-                .Select(connType => (WebConnectionBase)Activator.CreateInstance(connType)!)
-                .Where(conn => !string.IsNullOrWhiteSpace(conn.ConnectionName))
-                .ToDictionary(conn => conn.ConnectionName!, conn => conn)).Values;
+    public IEnumerable<WebConnectionBase> AvailableConnections
+    {
+        get
+        {
+            if (this.availableConnections == null)
+            {
+                var connections = new Dictionary<string, WebConnectionBase>();
+                foreach (var type in typeof(ConnectionDiscoveryService).Assembly.GetExportedTypes())
+                {
+                    if (!type.IsClass || type.IsAbstract || !typeof(WebConnectionBase).IsAssignableFrom(type) ||
+                        type == typeof(VelopackModel) || !type.Name.EndsWith("Connection", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var connection = (WebConnectionBase)Activator.CreateInstance(type)!;
+                    if (!string.IsNullOrWhiteSpace(connection.ConnectionName))
+                    {
+                        connections.Add(connection.ConnectionName, connection);
+                    }
+                }
+
+                this.availableConnections = connections;
+            }
+
+            return this.availableConnections.Values;
+        }
+    }
 
     /// <summary>
     /// Gets the connection with specified name.
@@ -51,7 +64,7 @@ public class ConnectionDiscoveryService : IConnectionDiscoveryService
         // Ensure cache is populated
         if (this.availableConnections == null)
         {
-            _ = this.AvailableConnections.ToList();
+            _ = this.AvailableConnections;
         }
 
         if (string.IsNullOrWhiteSpace(connectionName))

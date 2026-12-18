@@ -57,7 +57,7 @@ public partial class MainViewModel : RxObject
             {
                 Modifiers =
                 {
-                    ti =>
+                    static ti =>
                     {
                         if (ti.Type == typeof(VelopackModel))
                         {
@@ -72,7 +72,7 @@ public partial class MainViewModel : RxObject
                                 nameof(VelopackModel.SelectedUploadItem),
                                 nameof(VelopackModel.HasUnsavedTreeChanges),
                             };
-                            foreach (var prop in ti.Properties.ToList())
+                            foreach (var prop in new List<JsonPropertyInfo>(ti.Properties))
                             {
                                 if (namesToRemove.Contains(prop.Name))
                                 {
@@ -87,7 +87,7 @@ public partial class MainViewModel : RxObject
                                 nameof(ItemLink.FileIcon),
                                 nameof(ItemLink.HasDummyChild),
                             };
-                            foreach (var prop in ti.Properties.ToList())
+                            foreach (var prop in new List<JsonPropertyInfo>(ti.Properties))
                             {
                                 if (namesToRemove.Contains(prop.Name))
                                 {
@@ -120,7 +120,7 @@ public partial class MainViewModel : RxObject
 
         var startupProject = App.StartupProjectFilePath;
         var last = string.IsNullOrWhiteSpace(startupProject)
-            ? this.UserPreference.LastOpenedProject.LastOrDefault()
+            ? (this.UserPreference.LastOpenedProject.Count == 0 ? null : this.UserPreference.LastOpenedProject[^1])
             : startupProject;
 
         if (!string.IsNullOrEmpty(last) && File.Exists(last))
@@ -189,14 +189,77 @@ public partial class MainViewModel : RxObject
     /// </summary>
     public void AbortPackageCreation()
     {
-        if (this.activeBackgroungWorker != null)
-        {
-            this.activeBackgroungWorker.CancelAsync();
+        this.activeBackgroungWorker?.CancelAsync();
+        this.abortPackageFlag = this.activeBackgroungWorker != null;
+        this.signingCancellation?.Cancel();
+    }
 
-            this.signingCancellation?.Cancel();
+    /// <summary>Signs a separate copy of a file using the project's SafeSign settings.</summary>
+    [ReactiveCommand]
+    private async Task SignSafeSignCopyAsync()
+    {
+        if (this.IsBusy || this.Model is not { } model)
+        {
+            return;
         }
 
-        this.abortPackageFlag = true;
+        var settings = new ProcessStartInfo();
+        try
+        {
+            SimplySignSigning.ConfigureEnvironment(settings, model);
+        }
+        catch (InvalidOperationException error)
+        {
+            MessageBox.Show(error.Message, "SafeSign settings", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var source = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose a file to sign with SafeSign",
+            CheckFileExists = true,
+            Filter = "SafeSign files|*.exe;*.dll;*.sys;*.ocx;*.scr;*.cpl;*.efi;*.msi;*.msp;*.mst;*.cab;*.cat;*.appx;*.msix;*.appxbundle;*.msixbundle;*.navx;*.nupkg;*.snupkg;*.vsix;*.rpm;*.ps1;*.psm1;*.psd1;*.ps1xml;*.cdxml;*.psc1;*.vbs;*.vbe;*.js;*.wsf",
+        };
+        if (source.ShowDialog() != true)
+        {
+            return;
+        }
+
+        var extension = Path.GetExtension(source.FileName);
+        var destination = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save signed copy",
+            DefaultExt = extension,
+            FileName = Path.GetFileNameWithoutExtension(source.FileName) + ".signed" + extension,
+        };
+        if (destination.ShowDialog() != true)
+        {
+            return;
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        this.signingCancellation = cancellation;
+        this.CurrentPackageCreationStage = "Signing with SafeSign";
+        this.IsBusy = true;
+        try
+        {
+            await SimplySignSigning.SignCopyAsync(source.FileName, destination.FileName, settings, cancellation.Token);
+            MessageBox.Show($"Signed copy saved to {destination.FileName}", "SafeSign", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            this.CurrentPackageCreationStage = "Signing canceled";
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(error.Message, "SafeSign signing error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            this.signingCancellation = null;
+            this.CurrentPackageCreationStage = string.Empty;
+            this.IsBusy = false;
+        }
     }
 
     /// <summary>
@@ -346,7 +409,7 @@ public partial class MainViewModel : RxObject
     {
         try
         {
-            if (this.activeBackgroungWorker?.IsBusy == true)
+            if (this.IsBusy)
             {
                 Trace.TraceError("You shouldn't be here !");
                 return;
@@ -549,40 +612,44 @@ public partial class MainViewModel : RxObject
 
         var dirtyStreams = new IObservable<RxVoid>[]
         {
-            this.Model.WhenAnyValue(m => m.Title).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Authors).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Description).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Version).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.AppId).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.MainExeName).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.IconFilepath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SplashFilepath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SelectedConnectionString).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.PackageFilesOutputPath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.VelopackOutputPath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.FileSystemBasePath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Channel).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Runtime).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.ReleaseNotesPath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.DeltaMode).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.ExcludeRegex).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.NoPortable).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.NoInstaller).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Frameworks).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SkipVeloAppCheck).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.Shortcuts).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SignParams).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SignTemplate).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.UseSimplySign).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SimplySignExecutablePath).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SimplySignEmail).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SafeSignProvider).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SafeSignTimestampUrl).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SignExclude).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.SignParallel).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.AzureTrustedSignFile).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.MsiDeploymentTool).Select(_ => RxVoid.Default),
-            this.Model.WhenAnyValue(m => m.MsiDeploymentToolVersion).Select(_ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Title).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Authors).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Description).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Version).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.AppId).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.MainExeName).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.IconFilepath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SplashFilepath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SelectedConnectionString).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.PackageFilesOutputPath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.VelopackOutputPath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.FileSystemBasePath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Channel).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Runtime).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.ReleaseNotesPath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.DeltaMode).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.ExcludeRegex).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.NoPortable).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.NoInstaller).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Frameworks).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SkipVeloAppCheck).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.Shortcuts).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SignParams).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SignTemplate).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.UseSimplySign).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SimplySignExecutablePath).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SimplySignEmail).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignProvider).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignTimestampUrl).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignHash).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignTimestampHash).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignDescription).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignDescriptionUrl).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SafeSignSkipPackageContents).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SignExclude).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.SignParallel).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.AzureTrustedSignFile).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.GenerateMsi).Select(static _ => RxVoid.Default),
         };
         this.dirtySubscription = dirtyStreams.Merge()
             .Subscribe(_ => this.hasUnsavedNonTreeChanges = true);
@@ -640,15 +707,12 @@ public partial class MainViewModel : RxObject
             }
 
             this.activeBackgroungWorker?.ReportProgress(40, "COPYING CONTENT");
-            foreach (var node in this.Model!.PackageFiles.ToList())
+            foreach (var node in new List<ItemLink>(this.Model!.PackageFiles))
             {
                 CopyNode(node, []);
             }
 
             this.activeBackgroungWorker?.ReportProgress(60, "VELOPACK RELEASIFY");
-
-            this.VelopackPackAsync().GetAwaiter().GetResult();
-            Trace.WriteLine("CREATED VELOPACK PACKAGE to : " + this.Model.VelopackOutputPath);
         }
         catch (Exception ex)
         {
@@ -669,9 +733,12 @@ public partial class MainViewModel : RxObject
 
     private void AddLastProject(string filePath)
     {
-        foreach (var fp in this.UserPreference.LastOpenedProject.Where(p => string.Equals(p, filePath, StringComparison.CurrentCultureIgnoreCase)).ToList())
+        for (var index = this.UserPreference.LastOpenedProject.Count - 1; index >= 0; index--)
         {
-            this.UserPreference.LastOpenedProject.Remove(fp);
+            if (string.Equals(this.UserPreference.LastOpenedProject[index], filePath, StringComparison.CurrentCultureIgnoreCase))
+            {
+                this.UserPreference.LastOpenedProject.RemoveAt(index);
+            }
         }
 
         this.UserPreference.LastOpenedProject.Add(filePath);
@@ -684,8 +751,22 @@ public partial class MainViewModel : RxObject
     /// </summary>
     /// <param name="sender">The sender.</param>
     /// <param name="e">The <see cref="RunWorkerCompletedEventArgs"/> instance containing the event data.</param>
-    private void PackageCreationCompleted(object? sender, RunWorkerCompletedEventArgs e)
+    private async void PackageCreationCompleted(object? sender, RunWorkerCompletedEventArgs e)
     {
+        var error = e.Error ?? (e.Cancelled ? null : e.Result as Exception);
+        if (error == null && !e.Cancelled && !this.abortPackageFlag)
+        {
+            try
+            {
+                await this.VelopackPackAsync();
+                Trace.WriteLine("CREATED VELOPACK PACKAGE to : " + this.Model?.VelopackOutputPath);
+            }
+            catch (Exception packagingError)
+            {
+                error = packagingError;
+            }
+        }
+
         this.IsBusy = false;
 
         this.CurrentPackageCreationStage = string.Empty;
@@ -705,7 +786,7 @@ public partial class MainViewModel : RxObject
             return;
         }
 
-        if (e.Result is Exception ex)
+        if (error is Exception ex)
         {
             MessageBox.Show(ex.Message, "Package creation error", MessageBoxButton.OK, MessageBoxImage.Error);
 
@@ -879,10 +960,15 @@ public partial class MainViewModel : RxObject
         AddOption(args, "--shortcuts", this.Model.Shortcuts);
         AddOption(args, "--signParams", this.Model.SignParams);
         AddOption(args, "--azureTrustedSignFile", this.Model.AzureTrustedSignFile);
-        AddFlag(args, "--msiDeploymentTool", this.Model.MsiDeploymentTool);
-        AddOption(args, "--msiDeploymentToolVersion", this.Model.MsiDeploymentToolVersion);
+        AddFlag(args, "--msi", this.Model.GenerateMsi);
 
-        Trace.WriteLine("vpk " + string.Join(" ", args.Select(FormatArgumentForTrace)));
+        var traceArguments = new List<string>(args.Count);
+        foreach (var argument in args)
+        {
+            traceArguments.Add(FormatArgumentForTrace(argument));
+        }
+
+        Trace.WriteLine("vpk " + string.Join(" ", traceArguments));
         return startInfo;
 
         static void AddFlag(ICollection<string> args, string option, bool enabled)

@@ -4,7 +4,10 @@
 // See the LICENSE file in the project root for full license information.
 // </copyright>
 
+using System.Buffers;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.IO;
 using System.Net.Mail;
 using System.Runtime.Versioning;
@@ -18,15 +21,27 @@ namespace Velopack.UI.Helpers;
 [SupportedOSPlatform("windows10.0.19041.0")]
 internal static class SimplySignSigning
 {
+    private static readonly SearchValues<char> WrapperSpecialCharacters = SearchValues.Create("\"%!^&|<>\r\n");
+    private static readonly SearchValues<char> TemplateSpecialCharacters = SearchValues.Create("%!\r\n");
+    private static readonly Regex EnvironmentNamePattern = new("^[A-Z][A-Z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
     private const string ExecutableVariable = "VELOPACK_UI_SAFESIGN_EXECUTABLE";
     private const string ProviderVariable = "VELOPACK_UI_SAFESIGN_PROVIDER";
     private const string TimestampVariable = "VELOPACK_UI_SAFESIGN_TIMESTAMP";
+    private const string HashVariable = "VELOPACK_UI_SAFESIGN_HASH";
+    private const string TimestampHashVariable = "VELOPACK_UI_SAFESIGN_TIMESTAMP_HASH";
+    private const string DescriptionVariable = "VELOPACK_UI_SAFESIGN_DESCRIPTION";
+    private const string DescriptionUrlVariable = "VELOPACK_UI_SAFESIGN_DESCRIPTION_URL";
+    private const string SkipPackageContentsVariable = "VELOPACK_UI_SAFESIGN_SKIP_PACKAGE_CONTENTS";
     private const string FileVariable = "VELOPACK_UI_SAFESIGN_FILE";
     private static readonly string[] EnvironmentPrefixes = ["CERTUM_", "SAFESIGN_", "AWS_", "AZURE_", "GOOGLE_", "VAULT_", "OCI_", "DIGICERT_", "SSLCOM_", "CSC_", "SIGNSERVER_", "FORTANIX_", "CODESIGNSECURE_", "GARASIGN_", "SIGNPATH_", "VENAFI_"];
-    private static readonly string[] ExtraPayloadExtensions = [".efi", ".msi", ".msp", ".mst", ".cab", ".cat", ".ps1", ".psm1", ".psd1", ".ps1xml", ".vbs", ".vbe", ".js", ".wsf"];
+    private static readonly string[] ExtraPayloadExtensions = [".efi", ".sys", ".ocx", ".scr", ".cpl", ".msi", ".msp", ".mst", ".cab", ".cat", ".ps1", ".psm1", ".psd1", ".ps1xml", ".cdxml", ".psc1", ".vbs", ".vbe", ".js", ".wsf"];
 
     /// <summary>Gets the SafeSign provider catalog.</summary>
     internal static IReadOnlyList<string> Providers { get; } = Array.AsReadOnly<string>(["certum", "file", "store", "aws-kms", "azure-artifact-signing", "azure-key-vault", "google-cloud-kms", "hashicorp-vault", "oracle-kms", "digicert-keylocker", "sslcom-esigner", "csc", "keyfactor-signserver", "fortanix-dsm", "encryption-consulting", "garasign", "signpath", "venafi-codesign"]);
+
+    /// <summary>Gets the digest algorithms supported by SafeSign.</summary>
+    internal static IReadOnlyList<string> Hashes { get; } = Array.AsReadOnly<string>(["SHA256", "SHA384", "SHA512"]);
 
     /// <summary>Returns a configuration error or null when SafeSign is ready.</summary>
     /// <param name="model">The signing settings.</param>
@@ -40,9 +55,21 @@ internal static class SimplySignSigning
             return "Select an installed safesign.exe using its full path.";
         }
 
-        if (!Providers.Contains(model.SafeSignProvider, StringComparer.Ordinal))
+        if (!ContainsProvider(model.SafeSignProvider))
         {
             return "Select a supported SafeSign provider.";
+        }
+
+        if (!IsSupportedHash(model.SafeSignHash) || !IsSupportedHash(model.SafeSignTimestampHash))
+        {
+            return "Select SHA256, SHA384, or SHA512 for SafeSign hashes.";
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.SafeSignDescriptionUrl) &&
+            (!Uri.TryCreate(model.SafeSignDescriptionUrl, UriKind.Absolute, out var descriptionUrl) ||
+             (descriptionUrl.Scheme != Uri.UriSchemeHttp && descriptionUrl.Scheme != Uri.UriSchemeHttps) || !string.IsNullOrEmpty(descriptionUrl.UserInfo)))
+        {
+            return "Enter a valid HTTP or HTTPS signature description URL without credentials.";
         }
 
         if (!string.IsNullOrWhiteSpace(model.SignParams) || !string.IsNullOrWhiteSpace(model.SignTemplate) || !string.IsNullOrWhiteSpace(model.AzureTrustedSignFile))
@@ -67,13 +94,13 @@ internal static class SimplySignSigning
         }
 
         if (!string.IsNullOrWhiteSpace(model.SimplySignEmail) && (!MailAddress.TryCreate(model.SimplySignEmail, out var address) ||
-                !string.Equals(address.Address, model.SimplySignEmail, StringComparison.Ordinal)))
+                !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(address.Address), Encoding.UTF8.GetBytes(model.SimplySignEmail))))
         {
             return "Enter a valid Certum SimplySign email address, or supply it through the environment.";
         }
 
         return !string.IsNullOrWhiteSpace(model.SimplySignToken) &&
-                (model.SimplySignToken.Length != 6 || !model.SimplySignToken.All(static character => character is >= '0' and <= '9'))
+                (model.SimplySignToken.Length != 6 || model.SimplySignToken.AsSpan().ContainsAnyExceptInRange('0', '9'))
             ? "The SimplySign authenticator code must contain exactly six digits." : null;
     }
 
@@ -83,20 +110,29 @@ internal static class SimplySignSigning
     /// <returns>The custom signing template.</returns>
     internal static string Configure(ProcessStartInfo startInfo, VelopackModel model)
     {
-        if (GetValidationError(model) is { } error)
-        {
-            throw new InvalidOperationException(error);
-        }
-
         var wrapper = Path.ChangeExtension(typeof(App).Assembly.Location, ".exe");
         if (string.IsNullOrWhiteSpace(wrapper))
         {
             wrapper = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the SafeSign packaging helper.");
         }
 
-        if (wrapper.IndexOfAny(['"', '%', '!', '^', '&', '|', '<', '>', '\r', '\n']) >= 0)
+        if (wrapper.AsSpan().IndexOfAny(WrapperSpecialCharacters) >= 0)
         {
             throw new InvalidOperationException("The application path cannot contain command interpreter special characters when signing.");
+        }
+
+        ConfigureEnvironment(startInfo, model);
+
+        // The wrapper uses ArgumentList to launch SafeSign. Provider credentials stay in the child environment.
+        return $"\"{wrapper}\" --safesign-file {{{{file}}}}";
+    }
+
+    /// <summary>Configures private SafeSign options for packaging or standalone signing.</summary>
+    internal static void ConfigureEnvironment(ProcessStartInfo startInfo, VelopackModel model)
+    {
+        if (GetValidationError(model) is { } error)
+        {
+            throw new InvalidOperationException(error);
         }
 
         _ = ParseEnvironment(model.SafeSignEnvironment, out var environment);
@@ -110,26 +146,32 @@ internal static class SimplySignSigning
         startInfo.Environment[ExecutableVariable] = model.SimplySignExecutablePath;
         startInfo.Environment[ProviderVariable] = model.SafeSignProvider;
         startInfo.Environment[TimestampVariable] = model.SafeSignTimestampUrl ?? string.Empty;
-        if (model.SafeSignProvider == "certum")
+        startInfo.Environment[HashVariable] = model.SafeSignHash;
+        startInfo.Environment[TimestampHashVariable] = model.SafeSignTimestampHash;
+        startInfo.Environment[DescriptionVariable] = model.SafeSignDescription ?? string.Empty;
+        startInfo.Environment[DescriptionUrlVariable] = model.SafeSignDescriptionUrl ?? string.Empty;
+        startInfo.Environment[SkipPackageContentsVariable] = model.SafeSignSkipPackageContents ? "1" : "0";
+        if (model.SafeSignProvider != "certum")
         {
-            if (!string.IsNullOrWhiteSpace(model.SimplySignEmail))
-            {
-                startInfo.Environment["CERTUM_SIMPLYSIGN_EMAIL"] = model.SimplySignEmail;
-            }
-
-            if (!string.IsNullOrWhiteSpace(model.SimplySignToken))
-            {
-                foreach (var name in new[] { "CERTUM_SIMPLYSIGN_TOTP_SECRET", "CERTUM_OTP_URI", "CERTUM_TOTP_SECRET", "CERTUM_SIMPLYSIGN_REFRESH_TOKEN", "CERTUM_SIMPLYSIGN_ACCESS_TOKEN" })
-                {
-                    startInfo.Environment.Remove(name);
-                }
-
-                startInfo.Environment["CERTUM_SIMPLYSIGN_OTP"] = model.SimplySignToken;
-            }
+            return;
         }
 
-        // The wrapper uses ArgumentList to launch SafeSign; provider credentials never enter a shell command.
-        return $"\"{wrapper}\" --safesign-file {{{{file}}}}";
+        if (!string.IsNullOrWhiteSpace(model.SimplySignEmail))
+        {
+            startInfo.Environment["CERTUM_SIMPLYSIGN_EMAIL"] = model.SimplySignEmail;
+        }
+
+        if (string.IsNullOrWhiteSpace(model.SimplySignToken))
+        {
+            return;
+        }
+
+        foreach (var name in new[] { "CERTUM_SIMPLYSIGN_TOTP_SECRET", "CERTUM_OTP_URI", "CERTUM_TOTP_SECRET", "CERTUM_SIMPLYSIGN_REFRESH_TOKEN", "CERTUM_SIMPLYSIGN_ACCESS_TOKEN" })
+        {
+            startInfo.Environment.Remove(name);
+        }
+
+        startInfo.Environment["CERTUM_SIMPLYSIGN_OTP"] = model.SimplySignToken;
     }
 
     /// <summary>Signs payload formats that Velopack's PE-only payload scan does not visit.</summary>
@@ -142,7 +184,7 @@ internal static class SimplySignSigning
     {
         ValidateTemplatePath(packDirectory);
         ValidateTemplatePath(model.VelopackOutputPath ?? string.Empty);
-        var exclude = string.IsNullOrWhiteSpace(model.SignExclude) ? null : new Regex(model.SignExclude, RegexOptions.None, TimeSpan.FromSeconds(2));
+        var exclude = string.IsNullOrWhiteSpace(model.SignExclude) ? null : TimedRegex.Create(model.SignExclude, RegexOptions.None, TimeSpan.FromSeconds(2));
         foreach (var file in Directory.EnumerateFiles(packDirectory, "*", SearchOption.AllDirectories))
         {
             var extension = Path.GetExtension(file);
@@ -151,7 +193,8 @@ internal static class SimplySignSigning
                 ValidateTemplatePath(file);
             }
 
-            if (ExtraPayloadExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) && !(exclude?.IsMatch(file) ?? false))
+            if ((SafeSignPackages.IsPackage(file) || Array.Exists(ExtraPayloadExtensions, candidate => string.Equals(candidate, extension, StringComparison.OrdinalIgnoreCase))) &&
+                !(exclude?.IsMatch(file) ?? false))
             {
                 await SignFileAsync(file, packStartInfo, cancellationToken).ConfigureAwait(false);
             }
@@ -162,7 +205,7 @@ internal static class SimplySignSigning
     /// <param name="path">The staging, output, or payload path.</param>
     internal static void ValidateTemplatePath(string path)
     {
-        if (path.IndexOfAny(['%', '!', '\r', '\n']) < 0)
+        if (path.AsSpan().IndexOfAny(TemplateSpecialCharacters) < 0)
         {
             return;
         }
@@ -175,43 +218,95 @@ internal static class SimplySignSigning
     /// <param name="environment">The private signing environment.</param>
     /// <param name="cancellationToken">Cancels signing and terminates signing processes.</param>
     /// <returns>A task representing signing.</returns>
-    internal static async Task SignFileAsync(string file, ProcessStartInfo environment, CancellationToken cancellationToken = default)
+    internal static Task SignFileAsync(string file, ProcessStartInfo environment, CancellationToken cancellationToken = default) =>
+        SignAsync(file, file, environment, overwrite: true, cancellationToken);
+
+    /// <summary>Creates a signed copy without modifying the input or overwriting an existing destination.</summary>
+    internal static Task SignCopyAsync(string file, string destination, ProcessStartInfo environment, CancellationToken cancellationToken = default) =>
+        SignAsync(file, destination, environment, overwrite: false, cancellationToken);
+
+    private static async Task SignAsync(string file, string destination, ProcessStartInfo environment, bool overwrite, CancellationToken cancellationToken)
     {
-        var probe = CreateChildProcess(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"), environment);
-        probe.Environment[FileVariable] = Path.GetFullPath(file);
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'); $s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:VELOPACK_UI_SAFESIGN_FILE; [Console]::Write($s.Status.ToString() + '|' + ($null -ne $s.TimeStamperCertificate).ToString())" })
+        cancellationToken.ThrowIfCancellationRequested();
+        file = Path.GetFullPath(file);
+        destination = Path.GetFullPath(destination);
+        if (!string.Equals(Path.GetExtension(file), Path.GetExtension(destination), StringComparison.OrdinalIgnoreCase))
         {
-            probe.ArgumentList.Add(argument);
+            throw new ArgumentException("The signed copy must use the same file extension as the source.");
         }
 
-        var (probeCode, status) = await RunInspectionAsync(probe, cancellationToken).ConfigureAwait(false);
-        if (probeCode != 0)
+        if (!overwrite && File.Exists(destination))
         {
-            throw new InvalidOperationException($"Could not inspect the signature of '{file}'. Signing was stopped.");
+            throw new IOException("Choose a new file name for the signed copy.");
         }
 
-        if (PreserveFileSignature(file, status))
+        var isPackage = SafeSignPackages.IsPackage(file);
+        var alreadySigned = isPackage
+            ? SafeSignPackages.PreserveExistingSignature(file)
+            : (await InspectAuthenticodeAsync(file, cancellationToken).ConfigureAwait(false)).Signed;
+        if (alreadySigned && overwrite)
         {
             return;
         }
 
+        var scratch = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(destination)!, ".velopack-sign-" + Path.GetRandomFileName()));
+        try
+        {
+            var output = Path.Combine(scratch.FullName, Path.GetFileName(file));
+            if (alreadySigned)
+            {
+                File.Copy(file, output);
+            }
+            else
+            {
+                await RunSignerAsync(file, output, environment, isPackage, cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(output, destination, overwrite);
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private static async Task RunSignerAsync(string file, string output, ProcessStartInfo environment, bool isPackage, CancellationToken cancellationToken)
+    {
         if (!environment.Environment.TryGetValue(ExecutableVariable, out var executable) || string.IsNullOrWhiteSpace(executable) ||
-            !environment.Environment.TryGetValue(ProviderVariable, out var provider) || string.IsNullOrWhiteSpace(provider) || !Providers.Contains(provider, StringComparer.Ordinal))
+            !environment.Environment.TryGetValue(ProviderVariable, out var provider) || string.IsNullOrWhiteSpace(provider) || !ContainsProvider(provider))
         {
             throw new InvalidOperationException("The SafeSign child environment is missing or invalid. Start signing from Velopack.UI.");
         }
 
         ApplyEnvironmentAliases(environment, provider, null);
         var signer = CreateChildProcess(executable, environment);
-        foreach (var argument in new[] { "sign", Path.GetFullPath(file), "--provider", provider, "--hash", "SHA256" })
+        var hash = environment.Environment.TryGetValue(HashVariable, out var configuredHash) && configuredHash is not null && IsSupportedHash(configuredHash) ? configuredHash : "SHA256";
+        foreach (var argument in new[] { "sign", file, "--output", output, "--provider", provider, "--hash", hash })
         {
             signer.ArgumentList.Add(argument);
         }
 
-        if (environment.Environment.TryGetValue(TimestampVariable, out var timestamp) && !string.IsNullOrWhiteSpace(timestamp))
+        var timestampRequested = environment.Environment.TryGetValue(TimestampVariable, out var timestamp) && !string.IsNullOrWhiteSpace(timestamp) &&
+            !string.Equals(Path.GetExtension(file), ".rpm", StringComparison.OrdinalIgnoreCase);
+        if (timestampRequested && timestamp is not null)
         {
             signer.ArgumentList.Add("--timestamp-url");
             signer.ArgumentList.Add(timestamp);
+            if (environment.Environment.TryGetValue(TimestampHashVariable, out var timestampHash) && timestampHash is not null && IsSupportedHash(timestampHash))
+            {
+                signer.ArgumentList.Add("--timestamp-hash");
+                signer.ArgumentList.Add(timestampHash);
+            }
+        }
+
+        AddOptionalArgument(signer, environment, DescriptionVariable, "--description");
+        AddOptionalArgument(signer, environment, DescriptionUrlVariable, "--description-url");
+
+        if (environment.Environment.TryGetValue(SkipPackageContentsVariable, out var skipContents) && skipContents == "1" &&
+            IsNuGetPackage(file))
+        {
+            signer.ArgumentList.Add("--skip-package-contents");
         }
 
         AddNonSecretProviderOptions(signer, provider);
@@ -223,14 +318,45 @@ internal static class SimplySignSigning
             throw new InvalidOperationException($"SafeSign failed for '{file}' (exit code {exitCode}). Check the selected provider's environment configuration.");
         }
 
-        var (verifiedCode, verifiedStatus) = await RunInspectionAsync(probe, cancellationToken).ConfigureAwait(false);
-        if (verifiedCode == 0 && PreserveFileSignature(file, verifiedStatus) &&
-            (string.IsNullOrWhiteSpace(timestamp) || verifiedStatus.Trim().EndsWith("|True", StringComparison.Ordinal)))
+        if (isPackage)
         {
-            return;
+            // SafeSign performs the format-specific signing checks and timestamping. Confirm the output carries the expected signature.
+            if (SafeSignPackages.PreserveExistingSignature(output))
+            {
+                return;
+            }
+        }
+        else
+        {
+            var (signed, timestamped) = await InspectAuthenticodeAsync(output, cancellationToken).ConfigureAwait(false);
+            if (signed && (!timestampRequested || timestamped))
+            {
+                return;
+            }
         }
 
         throw new InvalidOperationException($"SafeSign did not produce a verifiable signature and requested timestamp for '{file}'.");
+    }
+
+    private static bool IsNuGetPackage(string file) => Path.GetExtension(file).ToLowerInvariant() is ".nupkg" or ".snupkg";
+
+    private static async Task<(bool Signed, bool Timestamped)> InspectAuthenticodeAsync(string file, CancellationToken cancellationToken)
+    {
+        var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+        var probe = CreateChildProcess(powershell, new ProcessStartInfo());
+        probe.Environment[FileVariable] = file;
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'); $s=Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:VELOPACK_UI_SAFESIGN_FILE; [Console]::Write($s.Status.ToString() + '|' + ($null -ne $s.TimeStamperCertificate).ToString())" })
+        {
+            probe.ArgumentList.Add(argument);
+        }
+
+        var (exitCode, status) = await RunInspectionAsync(probe, cancellationToken).ConfigureAwait(false);
+        if (exitCode != 0)
+        {
+            throw new InvalidOperationException($"Could not inspect the signature of '{file}'. Signing was stopped.");
+        }
+
+        return (PreserveFileSignature(file, status), status.Trim().EndsWith("|True", StringComparison.Ordinal));
     }
 
     /// <summary>Applies the existing-signature policy to a Windows signature status.</summary>
@@ -242,6 +368,32 @@ internal static class SimplySignSigning
         "NotSigned" => false,
         _ => throw new InvalidOperationException($"The file has an invalid or unsupported Authenticode signature ({status}). Signing was stopped to preserve the original file."),
     };
+
+    private static bool IsSupportedHash(string? hash) => hash is "SHA256" or "SHA384" or "SHA512";
+
+    private static void AddOptionalArgument(ProcessStartInfo signer, ProcessStartInfo environment, string name, string option)
+    {
+        if (!environment.Environment.TryGetValue(name, out var value) || string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        signer.ArgumentList.Add(option);
+        signer.ArgumentList.Add(value);
+    }
+
+    private static bool ContainsProvider(string? provider)
+    {
+        foreach (var candidate in Providers)
+        {
+            if (string.Equals(candidate, provider, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool PreserveFileSignature(string file, string result)
     {
@@ -287,12 +439,12 @@ internal static class SimplySignSigning
 
     private static void AddNonSecretProviderOptions(ProcessStartInfo signer, string provider)
     {
-        // SafeSign 1.1.0 has no environment fallback for these public identifiers.
+        // SafeSign accepts these public identifiers as provider options.
         // Secrets are deliberately excluded: those continue through native environment fallbacks.
         (string Variable, string Option)[] options = provider switch
         {
             "aws-kms" => [("AWS_KMS_KEY_ID", "key-id"), ("AWS_KMS_CERTIFICATE_PATH", "cert-file")],
-            "google-cloud-kms" => [("GOOGLE_KMS_KEY_VERSION", "key-version-name"), ("GOOGLE_KMS_CERTIFICATE_PATH", "cert-file")],
+            "google-cloud-kms" => [("GOOGLE_KMS_KEY_VERSION", "key-version-name"), ("GOOGLE_KMS_CERTIFICATE_PATH", "cert-file"), ("GOOGLE_KMS_ENDPOINT", "endpoint")],
             "azure-key-vault" => [("AZURE_KEYVAULT_URL", "vault-uri"), ("AZURE_KEYVAULT_CERTIFICATE_NAME", "cert-name"), ("AZURE_KEYVAULT_CERTIFICATE_VERSION", "cert-version")],
             _ => [],
         };
@@ -300,6 +452,12 @@ internal static class SimplySignSigning
         {
             if (signer.Environment.TryGetValue(variable, out var value) && !string.IsNullOrWhiteSpace(value))
             {
+                if (variable == "GOOGLE_KMS_ENDPOINT" &&
+                    (!Uri.TryCreate(value, UriKind.Absolute, out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(endpoint.UserInfo)))
+                {
+                    throw new InvalidOperationException("The Google Cloud KMS endpoint must be an HTTPS URL without credentials.");
+                }
+
                 signer.ArgumentList.Add("--provider-option");
                 signer.ArgumentList.Add(option + "=" + value);
             }
@@ -327,8 +485,8 @@ internal static class SimplySignSigning
         {
             var separator = line.IndexOf('=');
             var name = separator < 0 ? string.Empty : line[..separator].Trim();
-            if (separator < 1 || !Regex.IsMatch(name, "^[A-Z][A-Z0-9_]*$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)) ||
-                !EnvironmentPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal)) || environment.ContainsKey(name) || line.Contains('\0'))
+            if (separator < 1 || !EnvironmentNamePattern.IsMatch(name) ||
+                !Array.Exists(EnvironmentPrefixes, prefix => name.StartsWith(prefix, StringComparison.Ordinal)) || environment.ContainsKey(name) || line.Contains('\0'))
             {
                 return "Enter one unique SafeSign provider environment variable per line as NAME=value (for example SAFESIGN_FILE_PASSWORD=...).";
             }

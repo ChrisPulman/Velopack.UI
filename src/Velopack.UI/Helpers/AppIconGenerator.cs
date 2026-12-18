@@ -41,7 +41,7 @@ internal static class AppIconGenerator
 
     private static byte[] RenderPngBytes()
     {
-        var dpi = 96d;
+        const double dpi = 96d;
         var rtb = new RenderTargetBitmap(IconSize, IconSize, dpi, dpi, PixelFormats.Pbgra32);
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
@@ -62,7 +62,7 @@ internal static class AppIconGenerator
     {
         // Background rounded square (dark gradient) for good contrast in light/dark UIs
         var rect = new Rect(0, 0, IconSize, IconSize);
-        var bgRadius = IconSize * 0.15;
+        const double bgRadius = IconSize * 0.15;
         var bgBrush = new LinearGradientBrush(
             Color.FromRgb(0x33, 0x41, 0x5E),
             Color.FromRgb(0x0F, 0x17, 0x2A),
@@ -73,17 +73,17 @@ internal static class AppIconGenerator
 
         // Package box (amber) symbolizing packaging/build artifacts
         // Body
-        var boxW = IconSize * 0.45;
-        var boxH = IconSize * 0.34;
-        var boxX = (IconSize - boxW) / 2;
-        var boxY = IconSize * 0.42;
+        const double boxW = IconSize * 0.45;
+        const double boxH = IconSize * 0.34;
+        const double boxX = (IconSize - boxW) / 2;
+        const double boxY = IconSize * 0.42;
         var boxBody = new Rect(boxX, boxY, boxW, boxH);
         var boxBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)); // amber 500
         var boxStroke = new Pen(new SolidColorBrush(Color.FromRgb(0xB4, 0x6B, 0x00)), IconSize * 0.01);
         dc.DrawRectangle(boxBrush, boxStroke, boxBody);
 
         // Lid (slightly darker amber) as a trapezoid
-        var lidTop = boxY - (IconSize * 0.12);
+        const double lidTop = boxY - (IconSize * 0.12);
         var lid = new PathFigureCollection
         {
             new PathFigure(
@@ -124,9 +124,9 @@ internal static class AppIconGenerator
         dc.DrawGeometry(null, vStroke, vPath);
 
         // Up-arrow (packaging/upload) subtly embossed into the box
-        var arrowSize = IconSize * 0.12;
-        var arrowX = boxX + (boxW / 2);
-        var arrowY = boxY + (boxH / 2) + (IconSize * 0.02);
+        const double arrowSize = IconSize * 0.12;
+        const double arrowX = boxX + (boxW / 2);
+        const double arrowY = boxY + (boxH / 2) + (IconSize * 0.02);
         var arrowGeo = new PathGeometry(new[]
         {
             new PathFigure(

@@ -78,10 +78,10 @@ public partial class App
 
         VelopackApp.Build()
             .SetArgs(args)
-            .OnAfterInstallFastCallback(_ => FileAssociationHelper.RegisterProjectFileAssociation())
-            .OnAfterUpdateFastCallback(_ => FileAssociationHelper.RegisterProjectFileAssociation())
-            .OnBeforeUninstallFastCallback(_ => FileAssociationHelper.UnregisterProjectFileAssociation())
-            .OnFirstRun(_ => FileAssociationHelper.RegisterProjectFileAssociation())
+            .OnAfterInstallFastCallback(static _ => FileAssociationHelper.RegisterProjectFileAssociation())
+            .OnAfterUpdateFastCallback(static _ => FileAssociationHelper.RegisterProjectFileAssociation())
+            .OnBeforeUninstallFastCallback(static _ => FileAssociationHelper.UnregisterProjectFileAssociation())
+            .OnFirstRun(static _ => FileAssociationHelper.RegisterProjectFileAssociation())
             .Run();
 
         App app = new();
@@ -112,7 +112,7 @@ public partial class App
     }
 
     private static void QueueUpdateCheck() =>
-        _ = Task.Run(async () =>
+        _ = Task.Run(static async () =>
         {
             try
             {

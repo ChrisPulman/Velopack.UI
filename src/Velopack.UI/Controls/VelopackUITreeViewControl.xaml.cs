@@ -212,7 +212,7 @@ public partial class VelopackUITreeViewControl
         }
         else if (IsShiftDown && this.lastAnchor != null)
         {
-            var flat = Flatten(this.PART_Tree).ToList();
+            var flat = new List<TreeViewItem>(Flatten(this.PART_Tree));
             var a = flat.FindIndex(x => Equals(x?.DataContext, this.lastAnchor));
             var b = flat.FindIndex(x => Equals(x?.DataContext, item));
             if (a >= 0 && b >= 0)
@@ -299,7 +299,9 @@ public partial class VelopackUITreeViewControl
             return;
         }
 
-        foreach (var obj in this.SelectedItems.Cast<object>().ToList())
+        var selected = new object[this.SelectedItems.Count];
+        this.SelectedItems.CopyTo(selected, 0);
+        foreach (var obj in selected)
         {
             SetItemSelected(obj, false);
             this.SelectedItems.Remove(obj);
@@ -344,6 +346,6 @@ public partial class VelopackUITreeViewControl
 
     private void UpdateSelectedItem()
     {
-        this.SetCurrentValue(SelectedItemProperty, this.SelectedItems?.Cast<object>().FirstOrDefault());
+        this.SetCurrentValue(SelectedItemProperty, this.SelectedItems is { Count: > 0 } ? this.SelectedItems[0] : null);
     }
 }

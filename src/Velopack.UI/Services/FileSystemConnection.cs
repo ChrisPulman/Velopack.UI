@@ -97,7 +97,7 @@ public partial class FileSystemConnection : WebConnectionBase
         this.FileSystemPath = dialog.FolderName;
     }
 
-    private class Validator : AbstractValidator<FileSystemConnection>
+    private sealed class Validator : AbstractValidator<FileSystemConnection>
     {
         public Validator() => this.RuleFor(c => c.FileSystemPath).NotEmpty();
     }

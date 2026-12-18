@@ -56,7 +56,7 @@ public abstract partial class WebConnectionBase : RxObject, IDataErrorInfo
                 return string.Empty;
             }
 
-            var columnResults = validationResults.Errors.FirstOrDefault(x => string.Compare(x.PropertyName, columnName, true) == 0);
+            var columnResults = validationResults.Errors.Find(x => string.Equals(x.PropertyName, columnName, StringComparison.CurrentCultureIgnoreCase));
             return columnResults != null ? columnResults.ErrorMessage : string.Empty;
         }
     }

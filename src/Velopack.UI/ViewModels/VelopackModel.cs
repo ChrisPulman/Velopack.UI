@@ -193,6 +193,26 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
     [DataMember]
     [Reactive]
+    private string safeSignHash = "SHA256";
+
+    [DataMember]
+    [Reactive]
+    private string safeSignTimestampHash = "SHA256";
+
+    [DataMember]
+    [Reactive]
+    private string? safeSignDescription;
+
+    [DataMember]
+    [Reactive]
+    private string? safeSignDescriptionUrl;
+
+    [DataMember]
+    [Reactive]
+    private bool safeSignSkipPackageContents;
+
+    [DataMember]
+    [Reactive]
     private bool msiDeploymentTool;
 
     [DataMember]
@@ -251,6 +271,9 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     [IgnoreDataMember]
     public IReadOnlyList<string> SafeSignProviders => SimplySignSigning.Providers;
 
+    /// <summary>Gets the available SafeSign hash algorithms.</summary>
+    public IReadOnlyList<string> SafeSignHashes => SimplySignSigning.Hashes;
+
     /// <summary>Gets or sets provider environment credentials for this session only.</summary>
     [JsonIgnore]
     [IgnoreDataMember]
@@ -275,7 +298,14 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     {
         get
         {
-            this.availableUploadLocation ??= [.. this.connectionDiscoveryService.AvailableConnections.Select(connection => connection.ConnectionName!)];
+            if (this.availableUploadLocation == null)
+            {
+                this.availableUploadLocation = [];
+                foreach (var connection in this.connectionDiscoveryService.AvailableConnections)
+                {
+                    this.availableUploadLocation.Add(connection.ConnectionName!);
+                }
+            }
             return this.availableUploadLocation;
         }
     }
@@ -545,7 +575,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     public void SetSelectedItem(IList<ItemLink> item)
     {
         this.SelectedLink = item;
-        this.SelectedItem = this.SelectedLink.FirstOrDefault() ?? new ItemLink();
+        this.SelectedItem = (this.SelectedLink.Count == 0 ? null : this.SelectedLink[0]) ?? new ItemLink();
     }
 
     /// <summary>
@@ -616,7 +646,30 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
             node.Children = OrderFileList(node.Children);
         }
 
-        return new ObservableCollection<ItemLink>(packageFiles.OrderByDescending(n => n.IsDirectory).ThenBy(n => n.Filename));
+        var ordered = new List<(ItemLink Item, int Index)>(packageFiles.Count);
+        for (var index = 0; index < packageFiles.Count; index++)
+        {
+            ordered.Add((packageFiles[index], index));
+        }
+
+        ordered.Sort(static (left, right) =>
+        {
+            var comparison = right.Item.IsDirectory.CompareTo(left.Item.IsDirectory);
+            if (comparison == 0)
+            {
+                comparison = Comparer<string>.Default.Compare(left.Item.Filename, right.Item.Filename);
+            }
+
+            return comparison != 0 ? comparison : left.Index.CompareTo(right.Index);
+        });
+
+        var result = new ObservableCollection<ItemLink>();
+        foreach (var entry in ordered)
+        {
+            result.Add(entry.Item);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -658,15 +711,15 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         this.ApplyPackageContextToConnection(this.SelectedConnection);
 
         // Gather all artifacts from releases folder (top-level only)
-        var allFiles = Directory.EnumerateFiles(releasesPath, "*", SearchOption.TopDirectoryOnly).ToList();
+        var allFiles = new List<string>(Directory.EnumerateFiles(releasesPath, "*", SearchOption.TopDirectoryOnly));
 
         // Filter for OnlyUpdate mode (mode == 1). mode == 0 => full publish
         if (mode == 1)
         {
-            allFiles = [.. allFiles.Where(IsUpdateArtifact)];
+            allFiles = allFiles.FindAll(IsUpdateArtifact);
         }
 
-        var updatedFiles = allFiles.Where(File.Exists).Select(p => new FileInfo(p)).ToList();
+        var updatedFiles = allFiles.FindAll(File.Exists).ConvertAll(static p => new FileInfo(p));
 
         this.UploadQueue ??= [];
         this.UploadQueue.Clear();
@@ -690,7 +743,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
         if (this.SelectedConnection is GitHubReleasesConnection { UseGitHubCliAuthentication: true } githubConnection)
         {
-            _ = this.PublishGitHubReleaseWithCliAsync(githubConnection, updatedFiles.ConvertAll(file => file.FullName));
+            _ = this.PublishGitHubReleaseWithCliAsync(githubConnection, updatedFiles.ConvertAll(static file => file.FullName));
             return;
         }
 
@@ -703,6 +756,12 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     internal void ResyncAfterLoad()
     {
         this.UpdateSelectedConnection(this.SelectedConnectionString);
+
+        if (this.MsiDeploymentTool)
+        {
+            this.GenerateMsi = true;
+            this.MsiDeploymentTool = false;
+        }
 
         if (!this.GenerateDeltaPackages &&
             (string.IsNullOrWhiteSpace(this.DeltaMode) || string.Equals(this.DeltaMode, "BestSpeed", StringComparison.OrdinalIgnoreCase)))
@@ -842,18 +901,31 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         return (Math.Sign(byteCount) * num).ToString() + suf[place];
     }
 
+    private static ItemLink? FindChild(ObservableCollection<ItemLink> children, string name)
+    {
+        foreach (var child in children)
+        {
+            if (child.Filename == name)
+            {
+                return child;
+            }
+        }
+
+        return null;
+    }
+
     private static string GetValidName(string newFolderName, ObservableCollection<ItemLink> children)
     {
         var folderName = newFolderName;
 
-        var ex = children.FirstOrDefault(i => i.Filename == folderName);
+        var ex = FindChild(children, folderName);
         var index = 0;
         while (ex != null)
         {
             index++;
             folderName = newFolderName + " (" + index + ")";
 
-            ex = children.FirstOrDefault(i => i.Filename == folderName);
+            ex = FindChild(children, folderName);
         }
 
         return folderName;
@@ -880,7 +952,16 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         }
 
         var coreVersion = value.Split(['-', '+'], 2)[0];
-        if (coreVersion.Count(c => c == '.') > 2)
+        var separatorCount = 0;
+        foreach (var character in coreVersion)
+        {
+            if (character == '.')
+            {
+                separatorCount++;
+            }
+        }
+
+        if (separatorCount > 2)
         {
             return false;
         }
@@ -965,8 +1046,9 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         Directory.CreateDirectory(path);
         Process.Start(new ProcessStartInfo
         {
-            FileName = path,
-            UseShellExecute = true,
+            FileName = "explorer.exe",
+            UseShellExecute = false,
+            ArgumentList = { Path.GetFullPath(path) },
         });
     }
 
@@ -983,13 +1065,13 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         try
         {
             var attr = File.GetAttributes(path);
-            if (attr.HasFlag(FileAttributes.Directory))
+            if ((attr & FileAttributes.Directory) != 0)
             {
                 return true; // always include directories
             }
 
             if (!string.IsNullOrWhiteSpace(this.ExcludeRegex) &&
-                Regex.IsMatch(path, this.ExcludeRegex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                TimedRegex.IsMatch(path, this.ExcludeRegex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2)))
             {
                 return false;
             }
@@ -1052,10 +1134,23 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
         this.ApplyPackageContextToConnection(conn);
 
+        Window? activeWindow = null;
+        if (Application.Current != null)
+        {
+            foreach (Window window in Application.Current.Windows)
+            {
+                if (window.IsActive)
+                {
+                    activeWindow = window;
+                    break;
+                }
+            }
+        }
+
         var dlg = new WebConnectionEdit
         {
             DataContext = conn,
-            Owner = Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive) ?? Application.Current?.MainWindow,
+            Owner = activeWindow ?? Application.Current?.MainWindow,
         };
 
         var ok = dlg.ShowDialog();
@@ -1306,7 +1401,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     {
         var isDir = false;
         var fa = File.GetAttributes(filePath);
-        if (fa.HasFlag(FileAttributes.Directory))
+        if ((fa & FileAttributes.Directory) != 0)
         {
             isDir = true;
         }
@@ -1438,7 +1533,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
             return;
         }
 
-        foreach (var item in this.SelectedLink.ToList())
+        foreach (var item in new List<ItemLink>(this.SelectedLink))
         {
             this.RemoveFromTreeview(item);
         }
@@ -1594,7 +1689,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
         // Retrieve cached connection or take new instance from connection service
         var con =
-            this.CachedConnection.FirstOrDefault(c => c.ConnectionName == connectionType) ??
+            this.CachedConnection.Find(c => c.ConnectionName == connectionType) ??
             this.connectionDiscoveryService.GetByName(connectionType);
 
         // Cache connection if not cached already
@@ -1631,7 +1726,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
         // Observe changes to the connection path and propagate into model for persistence/dirty tracking
         this.fileSystemConnPathSub = fsc
-            .WhenAnyValue(x => x.FileSystemPath)
+            .WhenAnyValue(static x => x.FileSystemPath)
             .Subscribe(path => this.ApplyOutputBasePath(path));
     }
 
@@ -1639,8 +1734,13 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     {
         try
         {
-            foreach (var item in this.UploadQueue.Where(item => item.UploadStatus == FileUploadStatus.Queued))
+            foreach (var item in this.UploadQueue)
             {
+                if (item.UploadStatus != FileUploadStatus.Queued)
+                {
+                    continue;
+                }
+
                 item.UploadStatus = FileUploadStatus.InProgress;
                 item.ProgressPercentage = 5;
             }
@@ -1655,8 +1755,13 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         }
         catch (Exception ex)
         {
-            foreach (var item in this.UploadQueue.Where(item => item.UploadStatus != FileUploadStatus.Completed))
+            foreach (var item in this.UploadQueue)
             {
+                if (item.UploadStatus == FileUploadStatus.Completed)
+                {
+                    continue;
+                }
+
                 item.UploadStatus = FileUploadStatus.Failed;
             }
 
@@ -1671,7 +1776,16 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
             return;
         }
 
-        foreach (var item in this.UploadQueue.Where(f => f.UploadStatus == FileUploadStatus.Queued).ToList())
+        var queuedItems = new List<SingleFileUpload>();
+        foreach (var queuedItem in this.UploadQueue)
+        {
+            if (queuedItem.UploadStatus == FileUploadStatus.Queued)
+            {
+                queuedItems.Add(queuedItem);
+            }
+        }
+
+        foreach (var item in queuedItems)
         {
             item.UploadStatus = FileUploadStatus.InProgress;
             try
@@ -1780,7 +1894,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         }
     }
 
-    private class Validator : AbstractValidator<VelopackModel>
+    private sealed class Validator : AbstractValidator<VelopackModel>
     {
         public Validator()
         {
@@ -1792,8 +1906,8 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
             this.RuleFor(c => c.Authors).NotEmpty();
             this.RuleFor(c => c.SelectedConnectionString).NotEmpty();
             this.RuleFor(c => c.Version).Must(IsSupportedVelopackVersion).WithMessage("Version must be semver2 and cannot be a four-part version.");
-            this.RuleFor(c => c.DeltaMode).Must(mode => string.IsNullOrWhiteSpace(mode) || new[] { "BestSpeed", "BestSize", "None" }.Contains(mode)).WithMessage("Delta mode must be BestSpeed, BestSize, or None.");
-            this.RuleFor(c => c.ExcludeRegex).Must(regex =>
+            this.RuleFor(c => c.DeltaMode).Must(static mode => string.IsNullOrWhiteSpace(mode) || new[] { "BestSpeed", "BestSize", "None" }.Contains(mode)).WithMessage("Delta mode must be BestSpeed, BestSize, or None.");
+            this.RuleFor(c => c.ExcludeRegex).Must(static regex =>
             {
                 if (string.IsNullOrWhiteSpace(regex))
                 {
@@ -1802,7 +1916,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
 
                 try
                 {
-                    _ = new Regex(regex);
+                    _ = TimedRegex.Create(regex, RegexOptions.None, TimeSpan.FromSeconds(2));
                     return true;
                 }
                 catch (ArgumentException)
@@ -1811,7 +1925,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
                 }
             }).WithMessage("Exclude must be a valid regular expression.");
             this.RuleFor(c => c.SignParallel).GreaterThan(0);
-            this.RuleFor(c => c).Custom((model, context) =>
+            this.RuleFor(c => c).Custom(static (model, context) =>
             {
                 if (!model.UseSimplySign || !(SimplySignSigning.GetValidationError(model) is { } error))
                 {

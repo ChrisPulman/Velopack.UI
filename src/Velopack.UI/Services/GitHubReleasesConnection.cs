@@ -69,7 +69,7 @@ public partial class GitHubReleasesConnection : WebConnectionBase
     public GitHubReleasesConnection()
     {
         this.ConnectionName = "GitHub Releases";
-        this.WhenAnyValue(x => x.Owner, x => x.Repository)
+        this.WhenAnyValue(static x => x.Owner, static x => x.Repository)
             .Subscribe(_ =>
             {
                 if (!this.isApplyingRepositoryUrl)
@@ -80,7 +80,7 @@ public partial class GitHubReleasesConnection : WebConnectionBase
 
                 this.RefreshDownloadUrls();
             });
-        this.WhenAnyValue(x => x.TagName)
+        this.WhenAnyValue(static x => x.TagName)
             .Subscribe(_ => this.RefreshDownloadUrls());
     }
 
@@ -236,14 +236,14 @@ public partial class GitHubReleasesConnection : WebConnectionBase
         this.RaisePropertyChanged(nameof(this.SetupDownloadUrl));
     }
 
-    private class Validator : AbstractValidator<GitHubReleasesConnection>
+    private sealed class Validator : AbstractValidator<GitHubReleasesConnection>
     {
         public Validator()
         {
             this.RuleFor(c => c.Owner).NotEmpty();
             this.RuleFor(c => c.Repository).NotEmpty();
             this.RuleFor(c => c.TagName).NotEmpty();
-            this.RuleFor(c => c.Token).NotEmpty().When(c => !c.UseGitHubCliAuthentication);
+            this.RuleFor(c => c.Token).NotEmpty().When(static c => !c.UseGitHubCliAuthentication);
         }
     }
 }

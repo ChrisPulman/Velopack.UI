@@ -5,6 +5,7 @@
 // </copyright>
 
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
@@ -35,7 +36,7 @@ public partial class SingleFileUpload : RxObject
     /// Cache resolved GitHub release IDs to prevent duplicate release creation across assets.
     /// </summary>
     private static readonly SemaphoreSlim ReleaseLock = new(1, 1);
-    private static readonly Dictionary<string, long> ReleaseIdCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, long> ReleaseIdCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> ShownUploadErrors = new(StringComparer.Ordinal);
     private static readonly object ShownUploadErrorsLock = new();
 
@@ -236,7 +237,7 @@ public partial class SingleFileUpload : RxObject
                             var byTag = await client.Repository.Release.Get(owner, repo, tag);
                             releaseId = byTag.Id;
                         }
-                        catch (NotFoundException)
+                        catch (Octokit.NotFoundException)
                         {
                             try
                             {
@@ -274,7 +275,7 @@ public partial class SingleFileUpload : RxObject
                             }
                         }
 
-                        ReleaseIdCache[cacheKey] = releaseId;
+                        ReleaseIdCache.TryAdd(cacheKey, releaseId);
                     }
                 }
                 finally
@@ -293,7 +294,15 @@ public partial class SingleFileUpload : RxObject
                 try
                 {
                     var assets = await client.Repository.Release.GetAllAssets(owner, repo, release.Id);
-                    var existing = assets.FirstOrDefault(a => string.Equals(a.Name, fileName, StringComparison.OrdinalIgnoreCase));
+                    ReleaseAsset? existing = null;
+                    foreach (var asset in assets)
+                    {
+                        if (string.Equals(asset.Name, fileName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            existing = asset;
+                            break;
+                        }
+                    }
                     if (existing != null)
                     {
                         try
@@ -326,7 +335,7 @@ public partial class SingleFileUpload : RxObject
                 {
                     await UploadOnceAsync();
                 }
-                catch (NotFoundException)
+                catch (Octokit.NotFoundException)
                 {
                     await Task.Delay(1000);
                     release = await client.Repository.Release.Get(owner, repo, release.Id);

@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Text.Json;
 using Velopack.UI.Helpers;
 
@@ -14,6 +15,63 @@ namespace Velopack.UI.Tests;
 /// <summary>Verifies SafeSign configuration, secret handling, and signature preservation.</summary>
 public sealed class SimplySignSigningTests
 {
+    /// <summary>Verifies a previously signed package is copied byte for byte.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task SignCopyAsync_PreservesExistingPackageSignature()
+    {
+        using var directory = new TestDirectory();
+        var source = Path.Combine(directory.Path, "package.nupkg");
+        var destination = Path.Combine(directory.Path, "signed.nupkg");
+        await using (var archive = await ZipFile.OpenAsync(source, ZipArchiveMode.Create))
+        {
+            archive.CreateEntry("Demo.nuspec");
+            archive.CreateEntry(".signature.p7s");
+        }
+
+        await SimplySignSigning.SignCopyAsync(source, destination, new ProcessStartInfo());
+
+        var sourceBytes = await File.ReadAllBytesAsync(source);
+        var destinationBytes = await File.ReadAllBytesAsync(destination);
+        await Assert.That(sourceBytes.AsSpan().SequenceEqual(destinationBytes)).IsTrue();
+    }
+
+    private sealed class TestDirectory : IDisposable
+    {
+        internal string Path { get; } = CreateDirectory();
+
+        public void Dispose() => Directory.Delete(this.Path, true);
+    }
+
+    /// <summary>Verifies signing options reach the child process without entering the shell template.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task Configure_SigningOptions_PassesChildEnvironment()
+    {
+        var directory = CreateDirectory();
+        try
+        {
+            var model = CreateModel(directory);
+            model.SafeSignHash = "SHA384";
+            model.SafeSignTimestampHash = "SHA512";
+            model.SafeSignDescription = "Example app";
+            model.SafeSignDescriptionUrl = "https://example.com/app";
+            var startInfo = new ProcessStartInfo();
+
+            var template = SimplySignSigning.Configure(startInfo, model);
+
+            await Assert.That(startInfo.Environment["VELOPACK_UI_SAFESIGN_HASH"]).IsEqualTo("SHA384");
+            await Assert.That(startInfo.Environment["VELOPACK_UI_SAFESIGN_TIMESTAMP_HASH"]).IsEqualTo("SHA512");
+            await Assert.That(startInfo.Environment["VELOPACK_UI_SAFESIGN_DESCRIPTION"]).IsEqualTo("Example app");
+            await Assert.That(startInfo.Environment["VELOPACK_UI_SAFESIGN_DESCRIPTION_URL"]).IsEqualTo("https://example.com/app");
+            await Assert.That(template.Contains("Example app", StringComparison.Ordinal)).IsFalse();
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     /// <summary>Verifies credentials stay in the child environment rather than the shell template.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -223,7 +281,7 @@ public sealed class SimplySignSigningTests
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
     public async Task SignFileAsync_Canceled_StopsBeforeStartingProcesses() =>
-        await Assert.That(() => SimplySignSigning.SignFileAsync("unused.exe", new ProcessStartInfo(), new CancellationToken(true))).Throws<OperationCanceledException>();
+        await Assert.That(static () => SimplySignSigning.SignFileAsync("unused.exe", new ProcessStartInfo(), new CancellationToken(true))).Throws<OperationCanceledException>();
 
     /// <summary>Verifies payload names cannot expand environment variables inside Velopack's shell template.</summary>
     /// <param name="path">The unsafe packaging path.</param>
@@ -258,6 +316,24 @@ public sealed class SimplySignSigningTests
         await Assert.That(json.Contains("private-password", StringComparison.Ordinal)).IsFalse();
         await Assert.That(json.Contains("test@example.com", StringComparison.Ordinal)).IsTrue();
         await Assert.That(json.Contains("SafeSignProvider", StringComparison.Ordinal)).IsTrue();
+    }
+
+    /// <summary>Verifies public signature metadata cannot embed credentials.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task GetValidationError_DescriptionUrlCredentials_RejectsConfiguration()
+    {
+        var directory = CreateDirectory();
+        try
+        {
+            var model = CreateModel(directory);
+            model.SafeSignDescriptionUrl = "https://user:secret@example.com";
+            await Assert.That(SimplySignSigning.GetValidationError(model)).IsEqualTo("Enter a valid HTTP or HTTPS signature description URL without credentials.");
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
     }
 
     private static string CreateDirectory()
