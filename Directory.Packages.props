@@ -16,7 +16,7 @@
     <PackageVersion Include="Octokit" Version="14.0.0" />
     <PackageVersion Include="ReactiveUI.Primitives" Version="11.1.0" />
     <PackageVersion Include="ReactiveUI.SourceGenerators" Version="7.2.0" />
-    <PackageVersion Include="TUnit" Version="1.95.2" />
+    <PackageVersion Include="TUnit" Version="1.95.7" />
     <PackageVersion Include="Velopack" Version="$(VelopackVersion)" />
     <PackageVersion Include="Roslynator.Analyzers" Version="5.1.0" />
     <PackageVersion Include="StyleSharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
