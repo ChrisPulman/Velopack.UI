@@ -10,6 +10,7 @@ using System.IO;
 using System.Net.Cache;
 using System.Runtime.Serialization;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -99,6 +100,10 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     [DataMember]
     [Reactive]
     private string? channel = "win";
+
+    [DataMember]
+    [Reactive]
+    private string[]? additionalChannels;
 
     [DataMember]
     [Reactive]
@@ -264,6 +269,28 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
     {
         get => this.simplySignToken;
         set => this.RaiseAndSetIfChanged(ref this.simplySignToken, value);
+    }
+
+    /// <summary>Gets suggested Windows release channel names.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> WindowsChannelOptions { get; } = ["win", "win-x86", "win-x64", "win-arm64", "stable", "beta", "preview"];
+
+    /// <summary>Gets the channels to pack, starting with the primary channel.</summary>
+    /// <returns>The distinct channels in build order.</returns>
+    internal IReadOnlyList<string> GetReleaseChannels()
+    {
+        var primary = string.IsNullOrWhiteSpace(this.Channel) ? "win" : this.Channel.Trim().ToLowerInvariant();
+        var channels = new List<string> { primary };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primary };
+        foreach (var additional in this.AdditionalChannels ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(additional) && seen.Add(additional.Trim()))
+            {
+                channels.Add(additional.Trim().ToLowerInvariant());
+            }
+        }
+
+        return channels;
     }
 
     /// <summary>Gets the available SafeSign provider identifiers.</summary>
@@ -593,6 +620,23 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         return base.Validate();
     }
 
+    /// <summary>Checks the package and upload destination before starting a publish.</summary>
+    /// <returns>Errors tied to their package or connection fields.</returns>
+    internal ValidationResult ValidateForPublish()
+    {
+        var result = this.Validate();
+        if (this.SelectedConnection is { } connection)
+        {
+            result.Errors.AddRange(connection.Validate().Errors);
+        }
+        else
+        {
+            result.Errors.Add(new(nameof(this.SelectedConnection), "Select and configure an upload location."));
+        }
+
+        return result;
+    }
+
     /// <summary>Includes update packages and feeds while excluding standalone installer artifacts.</summary>
     /// <param name="path">The release artifact path.</param>
     /// <returns>True when the artifact should be published for updates.</returns>
@@ -710,8 +754,7 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         SingleFileUpload.ResetErrorNotifications();
         this.ApplyPackageContextToConnection(this.SelectedConnection);
 
-        // Gather all artifacts from releases folder (top-level only)
-        var allFiles = new List<string>(Directory.EnumerateFiles(releasesPath, "*", SearchOption.TopDirectoryOnly));
+        var allFiles = this.GetPublishArtifacts(releasesPath);
 
         // Filter for OnlyUpdate mode (mode == 1). mode == 0 => full publish
         if (mode == 1)
@@ -748,6 +791,45 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         }
 
         this.ProcessNextUploadFile();
+    }
+
+    /// <summary>Collects the selected channels' build assets and feed packages.</summary>
+    /// <param name="releasesPath">The directory containing the Velopack output.</param>
+    /// <returns>The files to publish, with indexes after their payloads.</returns>
+    internal List<string> GetPublishArtifacts(string releasesPath)
+    {
+        var payloads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var indexes = new List<string>();
+        foreach (var channelName in this.GetReleaseChannels())
+        {
+            var assetsPath = Path.Combine(releasesPath, $"assets.{channelName}.json");
+            var feedPath = Path.Combine(releasesPath, $"releases.{channelName}.json");
+            var legacyPath = Path.Combine(releasesPath, channelName == "win" ? "RELEASES" : $"RELEASES-{channelName}");
+            using var assets = JsonDocument.Parse(File.ReadAllText(assetsPath));
+            foreach (var asset in assets.RootElement.EnumerateArray())
+            {
+                AddPayload(asset.GetProperty("RelativeFileName").GetString());
+            }
+
+            foreach (var asset in Velopack.VelopackAssetFeed.FromJson(File.ReadAllText(feedPath)).Assets)
+            {
+                AddPayload(asset.FileName);
+            }
+
+            indexes.AddRange([assetsPath, legacyPath, feedPath]);
+        }
+
+        return [.. payloads, .. indexes];
+
+        void AddPayload(string? name)
+        {
+            if (string.IsNullOrEmpty(name) || name != Path.GetFileName(name))
+            {
+                return;
+            }
+
+            payloads.Add(Path.Combine(releasesPath, name));
+        }
     }
 
     /// <summary>
@@ -1104,8 +1186,32 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
         }
 
         github.PackageTitle = this.Title;
-        github.PackageChannel = this.Channel;
+        github.PackageChannel = this.GetReleaseChannels()[0];
     }
+
+    [ReactiveCommand]
+    private void AddReleaseChannel(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        var normalized = value.Trim().ToLowerInvariant();
+        foreach (var channelName in this.GetReleaseChannels())
+        {
+            if (channelName == normalized)
+            {
+                return;
+            }
+        }
+
+        this.AdditionalChannels = [.. this.AdditionalChannels ?? [], normalized];
+    }
+
+    [ReactiveCommand]
+    private void RemoveReleaseChannel(string value) =>
+        this.AdditionalChannels = Array.FindAll(this.AdditionalChannels ?? [], channel => !string.Equals(channel, value, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Opens the connection edit dialog for the currently selected connection.
@@ -1927,12 +2033,15 @@ public partial class VelopackModel : WebConnectionBase, IDropTarget
             this.RuleFor(c => c.SignParallel).GreaterThan(0);
             this.RuleFor(c => c).Custom(static (model, context) =>
             {
-                if (!model.UseSimplySign || !(SimplySignSigning.GetValidationError(model) is { } error))
+                if (!model.UseSimplySign)
                 {
                     return;
                 }
 
-                context.AddFailure(nameof(VelopackModel.UseSimplySign), error);
+                foreach (var error in SimplySignSigning.GetValidationErrors(model))
+                {
+                    context.AddFailure(error);
+                }
             });
         }
     }

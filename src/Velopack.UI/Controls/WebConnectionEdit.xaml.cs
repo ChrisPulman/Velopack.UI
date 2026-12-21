@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace Velopack.UI;
 
@@ -30,15 +31,28 @@ public partial class WebConnectionEdit
         this.Close();
     }
 
-    private void GitHubCliSignIn_Click(object sender, RoutedEventArgs e)
+    private async void GitHubCliSignIn_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is not FrameworkElement { Tag: TextBlock status } button)
+        {
+            return;
+        }
+
+        button.IsEnabled = false;
+        status.Visibility = Visibility.Visible;
+        status.Text = "Checking the saved sign-in. If a terminal opens, press Enter when prompted and wait for it to finish.";
         try
         {
-            GitHubCliReleasePublisher.StartInteractiveSignIn();
+            await GitHubCliReleasePublisher.SignInAsync();
+            status.Text = "GitHub CLI is signed in. Velopack UI will reuse this sign-in.";
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Unable to start GitHub CLI sign-in: {ex.Message}", "GitHub CLI", MessageBoxButton.OK, MessageBoxImage.Error);
+            status.Text = ex.Message;
+        }
+        finally
+        {
+            button.IsEnabled = true;
         }
     }
 

@@ -103,6 +103,9 @@ try {
         if ($files.Count -ne 1) { throw "Missing or ambiguous packaged application binary: $name." }
         Assert-ReleaseSignature $files[0].FullName
     }
+    foreach ($relativePath in @('lib/app/tools/SafeSign/safesign.exe', 'lib/app/tools/SafeSign/LICENSE.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $verifyDir $relativePath) -PathType Leaf)) { throw "Missing bundled SafeSign file: $relativePath." }
+    }
     Assert-ReleaseSignature $installers[0].FullName
 
     # Upload payloads first and the index last. Keep the release title/body/tag;

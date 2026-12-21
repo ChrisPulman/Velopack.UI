@@ -7,6 +7,7 @@
 using System.ComponentModel;
 using System.Runtime.Versioning;
 using System.Windows;
+using System.Windows.Data;
 using CrissCross;
 using CrissCross.WPF.UI.Appearance;
 using ReactiveUI;
@@ -28,7 +29,14 @@ public partial class MainWindow
     {
         SystemThemeWatcher.Watch(this);
         this.InitializeComponent();
-        this.WhenActivated((MultipleDisposable _) => this.NavigateToView(typeof(MainViewModel)));
+        this.WhenActivated((MultipleDisposable _) =>
+        {
+            this.NavigateToView(typeof(MainViewModel));
+            this.SetBinding(TitleProperty, new Binding(nameof(MainViewModel.WindowTitle))
+            {
+                Source = Locator.Current.GetService<MainViewModel>(),
+            });
+        });
 
         this.Closing += OnClosing;
     }

@@ -232,15 +232,21 @@
                         Grid.Column="0"
                         Width="150"
                         Text="GitHub CLI:" />
-                    <ui:Button
-                        Grid.Row="6"
-                        Grid.Column="1"
-                        Width="220"
-                        Margin="0,4,0,4"
-                        HorizontalAlignment="Left"
-                        Click="GitHubCliSignIn_Click"
-                        Content="Sign in with GitHub CLI"
-                        ToolTip="Runs: gh auth login --web --hostname github.com --scopes repo" />
+                    <ui:StackPanel Grid.Row="6" Grid.Column="1">
+                        <ui:Button
+                            Width="220"
+                            Margin="0,4,0,4"
+                            HorizontalAlignment="Left"
+                            Click="GitHubCliSignIn_Click"
+                            Tag="{Binding ElementName=GitHubCliSignInStatus}"
+                            Content="Sign in with GitHub CLI" />
+                        <ui:TextBlock
+                            x:Name="GitHubCliSignInStatus"
+                            Margin="0,0,0,4"
+                            AutomationProperties.LiveSetting="Polite"
+                            Visibility="Collapsed"
+                            TextWrapping="Wrap" />
+                    </ui:StackPanel>
 
                     <ui:TextBlock
                         Grid.Row="7"

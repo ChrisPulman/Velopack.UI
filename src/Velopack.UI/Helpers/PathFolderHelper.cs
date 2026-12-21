@@ -5,6 +5,7 @@
 // </copyright>
 
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Text;
 using System.Windows;
@@ -103,15 +104,14 @@ internal static class PathFolderHelper
         return folderPath;
     }
 
-    /// <summary>Returns the running assembly's major, minor, and build version.</summary>
+    /// <summary>Returns the running application's major, minor, and build version.</summary>
     /// <returns>The display version for the running application.</returns>
     internal static string GetProgramVersion()
     {
-        var ver = typeof(PathFolderHelper).Assembly
-                         .GetName()
-                         .Version;
-
-        return $"{ver?.Major}.{ver?.Minor}.{ver?.Build}";
+        var assembly = typeof(PathFolderHelper).Assembly;
+        var fileVersion = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
+        var version = Version.TryParse(fileVersion, out var parsed) ? parsed : assembly.GetName().Version;
+        return version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}";
     }
 
     /// <summary>Loads saved preferences, removing project paths that no longer exist.</summary>

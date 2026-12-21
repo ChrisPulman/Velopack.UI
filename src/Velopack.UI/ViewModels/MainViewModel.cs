@@ -38,6 +38,7 @@ public partial class MainViewModel : RxObject
     [Reactive]
     private VelopackModel? model;
     private bool isSaved;
+    private string? projectFileName;
     private int publishMode;
     private Process? exeProcess;
     private CancellationTokenSource? signingCancellation;
@@ -170,19 +171,7 @@ public partial class MainViewModel : RxObject
     /// Gets the window title.
     /// </summary>
     /// <value>The window title.</value>
-    public string WindowTitle
-    {
-        get
-        {
-            var fp = "New Project*";
-            if (!string.IsNullOrWhiteSpace(this.FilePath))
-            {
-                fp = Path.GetFileNameWithoutExtension(this.FilePath);
-            }
-
-            return $"{PathFolderHelper.ProgramName} {PathFolderHelper.GetProgramVersion()} - {fp}";
-        }
-    }
+    public string WindowTitle => $"Velopack UI V{PathFolderHelper.GetProgramVersion()} - {this.projectFileName ?? "New Project*"}";
 
     /// <summary>
     /// Aborts the package creation.
@@ -203,14 +192,9 @@ public partial class MainViewModel : RxObject
             return;
         }
 
-        var settings = new ProcessStartInfo();
-        try
+        if (SimplySignSigning.GetValidationError(model) is { } validationError)
         {
-            SimplySignSigning.ConfigureEnvironment(settings, model);
-        }
-        catch (InvalidOperationException error)
-        {
-            MessageBox.Show(error.Message, "SafeSign settings", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(validationError, "SafeSign settings", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
 
@@ -243,10 +227,13 @@ public partial class MainViewModel : RxObject
         this.IsBusy = true;
         try
         {
+            var certumAccessToken = await PrepareCertumSigningAsync(model, cancellation.Token);
+            var settings = new ProcessStartInfo();
+            SimplySignSigning.ConfigureEnvironment(settings, model, certumAccessToken: certumAccessToken);
             await SimplySignSigning.SignCopyAsync(source.FileName, destination.FileName, settings, cancellation.Token);
             MessageBox.Show($"Signed copy saved to {destination.FileName}", "SafeSign", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             this.CurrentPackageCreationStage = "Signing canceled";
         }
@@ -286,6 +273,7 @@ public partial class MainViewModel : RxObject
 
         this.Model = new VelopackModel();
         this.FilePath = null;
+        this.projectFileName = null;
         this.isSaved = false;
         this.SetupDirtyTracking();
         this.hasUnsavedNonTreeChanges = false;
@@ -383,6 +371,7 @@ public partial class MainViewModel : RxObject
             m.RefreshPackageVersion();
             this.Model = m;
             this.FilePath = filepath;
+            this.projectFileName = Path.GetFileNameWithoutExtension(filepath);
             this.isSaved = true;
             this.SetupDirtyTracking();
             this.AddLastProject(filepath);
@@ -402,36 +391,22 @@ public partial class MainViewModel : RxObject
     /// <summary>
     /// Publishes the package.
     /// </summary>
-    /// <exception cref="Exception">
-    /// Package Details are invalid or incomplete ! or Selected connection details are not valid !.
-    /// </exception>
     public void PublishPackage()
     {
         try
         {
-            if (this.IsBusy)
+            if (this.IsBusy || this.Model is not { } model)
             {
-                Trace.TraceError("You shouldn't be here !");
                 return;
             }
 
-            this.Model?.UploadQueue.Clear();
-            this.Model?.RefreshPackageVersion();
-
-            Trace.WriteLine("START PUBLISHING ! : " + this.Model?.Title);
-
-            // 1) Check validity
-            if (this.Model?.IsValid == false)
+            model.RefreshPackageVersion();
+            var validation = model.ValidateForPublish();
+            if (!validation.IsValid)
             {
-                throw new InvalidOperationException("Package Details are invalid or incomplete !");
+                MessageBox.Show(WebConnectionBase.GetError(validation).TrimEnd(), "Check publish settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
             }
-
-            if (this.Model?.SelectedConnection == null || !this.Model.SelectedConnection.IsValid)
-            {
-                throw new InvalidOperationException("Selected connection details are not valid !");
-            }
-
-            Trace.WriteLine("DATA VALIDATE - OK ! ");
 
             this.Save();
 
@@ -442,6 +417,7 @@ public partial class MainViewModel : RxObject
                 return;
             }
 
+            model.UploadQueue.Clear();
             this.IsBusy = true;
 
             this.activeBackgroungWorker = new BackgroundWorker() { WorkerReportsProgress = true, WorkerSupportsCancellation = true };
@@ -455,7 +431,7 @@ public partial class MainViewModel : RxObject
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.ToString(), "Error on publishing", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(ex.Message, "Error on publishing", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -537,6 +513,7 @@ public partial class MainViewModel : RxObject
 
         // Serialize with a resolver that ignores non-persistable/runtime properties
         File.WriteAllText(asProj, JsonSerializer.Serialize(this.Model, this.saveOptions));
+        this.projectFileName = Path.GetFileNameWithoutExtension(asProj);
         Trace.WriteLine("FILE SAVED ! : " + this.FilePath);
 
         this.isSaved = true;
@@ -625,6 +602,7 @@ public partial class MainViewModel : RxObject
             this.Model.WhenAnyValue(static m => m.VelopackOutputPath).Select(static _ => RxVoid.Default),
             this.Model.WhenAnyValue(static m => m.FileSystemBasePath).Select(static _ => RxVoid.Default),
             this.Model.WhenAnyValue(static m => m.Channel).Select(static _ => RxVoid.Default),
+            this.Model.WhenAnyValue(static m => m.AdditionalChannels).Select(static _ => RxVoid.Default),
             this.Model.WhenAnyValue(static m => m.Runtime).Select(static _ => RxVoid.Default),
             this.Model.WhenAnyValue(static m => m.ReleaseNotesPath).Select(static _ => RxVoid.Default),
             this.Model.WhenAnyValue(static m => m.DeltaMode).Select(static _ => RxVoid.Default),
@@ -761,6 +739,10 @@ public partial class MainViewModel : RxObject
                 await this.VelopackPackAsync();
                 Trace.WriteLine("CREATED VELOPACK PACKAGE to : " + this.Model?.VelopackOutputPath);
             }
+            catch (OperationCanceledException)
+            {
+                this.abortPackageFlag = true;
+            }
             catch (Exception packagingError)
             {
                 error = packagingError;
@@ -799,32 +781,139 @@ public partial class MainViewModel : RxObject
             return;
         }
 
-        // Start uploading generated files.
-        this.Model?.BeginUpdatedFiles(this.publishMode);
+        try
+        {
+            this.Model?.BeginUpdatedFiles(this.publishMode);
+        }
+        catch (Exception uploadError)
+        {
+            MessageBox.Show(uploadError.Message, "Unable to queue release files", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private async Task VelopackPackAsync()
     {
-        if (this.Model == null)
-        {
-            throw new InvalidOperationException("Model is null");
-        }
-
-        var packDir = Path.GetFullPath(this.Model.PackageFilesOutputPath!);
-        var outDir = Path.GetFullPath(this.Model.VelopackOutputPath!);
-        var startInfo = this.CreateVelopackPackStartInfo(packDir, outDir);
+        var model = this.Model ?? throw new InvalidOperationException("Model is null");
+        var packDir = Path.GetFullPath(model.PackageFilesOutputPath!);
+        var outDir = Path.GetFullPath(model.VelopackOutputPath!);
+        var channels = model.GetReleaseChannels();
         var cancellationToken = this.signingCancellation?.Token ?? CancellationToken.None;
-        await VelopackToolUpdater.Shared.EnsureReadyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (this.Model.UseSimplySign)
+        if (model.SelectedConnection is GitHubReleasesConnection { UseGitHubCliAuthentication: true })
         {
-            await SimplySignSigning.SignAdditionalPayloadAsync(packDir, this.Model, startInfo, cancellationToken).ConfigureAwait(false);
+            this.CurrentPackageCreationStage = "Checking GitHub CLI sign-in";
+            await GitHubCliReleasePublisher.EnsureGitHubCliReadyAsync(cancellationToken);
         }
 
+        await VelopackToolUpdater.Shared.EnsureReadyAsync().WaitAsync(cancellationToken);
+
+        if (model.SelectedConnection is GitHubReleasesConnection github)
+        {
+            var githubWorkspace = Directory.CreateTempSubdirectory("velopack-github-");
+            try
+            {
+                this.CurrentPackageCreationStage = "Downloading previous GitHub release";
+                await GitHubReleaseBaseline.DownloadAsync(github, model.AppId!, model.Version!, channels, githubWorkspace.FullName, cancellationToken);
+                await PackChannelsAsync(githubWorkspace.FullName);
+                await GitHubReleaseArtifacts.PrepareAsync(githubWorkspace.FullName, channels, cancellationToken);
+
+                // Preserve the project directory and any unrelated local artifacts. Only the current
+                // build's files and indexes move out of the isolated GitHub workspace.
+                foreach (var artifact in model.GetPublishArtifacts(githubWorkspace.FullName))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (File.Exists(artifact))
+                    {
+                        File.Copy(artifact, Path.Combine(outDir, Path.GetFileName(artifact)), overwrite: true);
+                    }
+                }
+            }
+            finally
+            {
+                githubWorkspace.Delete(recursive: true);
+            }
+
+            return;
+        }
+
+        // Velopack refuses to overwrite a release version. Build multiple channels in a copy so
+        // a failure on a later channel leaves the current feeds intact and the batch retryable.
+        if (channels.Count == 1 && !model.UseSimplySign)
+        {
+            await PackChannelsAsync(outDir);
+            return;
+        }
+
+        var workspace = Path.Combine(Path.GetDirectoryName(outDir)!, $".velopack-{Guid.NewGuid():N}");
+        var pending = Path.Combine(workspace, "pending");
+        var backup = Path.Combine(workspace, "previous");
+        Directory.CreateDirectory(workspace);
+        try
+        {
+            await Task.Run(() => Microsoft.VisualBasic.FileIO.FileSystem.CopyDirectory(outDir, pending), cancellationToken);
+            await PackChannelsAsync(pending);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Directory.Move(outDir, backup);
+            try
+            {
+                Directory.Move(pending, outDir);
+            }
+            catch
+            {
+                Directory.Move(backup, outDir);
+                throw;
+            }
+
+            Directory.Delete(backup, recursive: true);
+        }
+        finally
+        {
+            // Preserve the backup if restoring the original directory failed.
+            if (!Directory.Exists(backup))
+            {
+                Directory.Delete(workspace, recursive: true);
+            }
+        }
+
+        async Task PackChannelsAsync(string outputDirectory)
+        {
+            var certumAccessToken = model.UseSimplySign ? await PrepareCertumSigningAsync(model, cancellationToken) : null;
+            for (var index = 0; index < channels.Count; index++)
+            {
+                var channel = channels[index];
+                this.CurrentPackageCreationStage = $"Packaging {channel} ({index + 1} of {channels.Count})";
+                var startInfo = this.CreateVelopackPackStartInfo(packDir, outputDirectory, channel, certumAccessToken);
+                if (index == 0 && model.UseSimplySign)
+                {
+                    await SimplySignSigning.SignAdditionalPayloadAsync(packDir, model, startInfo, cancellationToken);
+                }
+
+                await this.RunVelopackPackAsync(startInfo, channel, cancellationToken);
+                if (model.UseSimplySign)
+                {
+                    this.CurrentPackageCreationStage = $"Verifying signatures for {channel}";
+                    await Task.Run(() => SimplySignSigning.VerifyPackedPayloadAsync(packDir, outputDirectory, channel, model, cancellationToken), cancellationToken);
+                }
+            }
+        }
+    }
+
+    private static Task<string?> PrepareCertumSigningAsync(VelopackModel model, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        (string Account, string Code)? credentials = SimplySignSigning.NeedsCertumCode(model)
+            ? CertumCodeDialog.Prompt(Application.Current?.MainWindow, SimplySignSigning.GetCertumAccount(model)) ?? throw new OperationCanceledException()
+            : null;
+        return SimplySignSigning.PrepareCertumAccessTokenAsync(model, credentials?.Code, cancellationToken, credentials?.Account);
+    }
+
+    private async Task RunVelopackPackAsync(ProcessStartInfo startInfo, string channel, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         using (this.exeProcess = Process.Start(startInfo))
         {
-            var stdoutTask = this.exeProcess!.StandardOutput.ReadToEndAsync();
-            var stderrTask = this.exeProcess!.StandardError.ReadToEndAsync();
+            var stdoutTask = this.exeProcess!.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            var stderrTask = this.exeProcess!.StandardError.ReadToEndAsync(CancellationToken.None);
             try
             {
                 await this.exeProcess.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
@@ -836,7 +925,7 @@ public partial class MainViewModel : RxObject
                     this.exeProcess.Kill(entireProcessTree: true);
                 }
 
-                await this.exeProcess.WaitForExitAsync().ConfigureAwait(false);
+                await this.exeProcess.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
 
@@ -850,7 +939,7 @@ public partial class MainViewModel : RxObject
 
             if (this.exeProcess!.ExitCode != 0)
             {
-                throw new InvalidOperationException($"vpk exited with code {this.exeProcess.ExitCode}.\n{stderr}\n{stdout}");
+                throw new InvalidOperationException($"Packaging channel '{channel}' failed with exit code {this.exeProcess.ExitCode}.\n{stderr}\n{stdout}");
             }
         }
     }
@@ -895,7 +984,7 @@ public partial class MainViewModel : RxObject
         }
     }
 
-    private ProcessStartInfo CreateVelopackPackStartInfo(string packDir, string outDir)
+    private ProcessStartInfo CreateVelopackPackStartInfo(string packDir, string outDir, string channel, string? certumAccessToken)
     {
         if (this.Model == null)
         {
@@ -919,7 +1008,7 @@ public partial class MainViewModel : RxObject
         AddOption(args, "--packVersion", this.Model.Version);
         AddOption(args, "--packDir", packDir);
         AddOption(args, "--outputDir", outDir);
-        AddOption(args, "--channel", this.Model.Channel);
+        AddOption(args, "--channel", channel);
         AddOption(args, "--runtime", this.Model.Runtime);
         AddOption(args, "--packAuthors", this.Model.Authors);
         AddOption(args, "--packTitle", this.Model.Title);
@@ -949,7 +1038,7 @@ public partial class MainViewModel : RxObject
         }
 
         AddFlag(args, "--skipVeloAppCheck", this.Model.SkipVeloAppCheck);
-        AddOption(args, "--signTemplate", this.Model.UseSimplySign ? SimplySignSigning.Configure(startInfo, this.Model) : this.Model.SignTemplate);
+        AddOption(args, "--signTemplate", this.Model.UseSimplySign ? SimplySignSigning.Configure(startInfo, this.Model, certumAccessToken) : this.Model.SignTemplate);
         AddOption(args, "--signExclude", this.Model.SignExclude);
 
         if (this.Model.UseSimplySign || this.Model.SignParallel != 10)
