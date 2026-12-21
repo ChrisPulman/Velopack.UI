@@ -15,6 +15,91 @@ namespace Velopack.UI.Tests;
 /// <summary>Verifies SafeSign configuration, secret handling, and signature preservation.</summary>
 public sealed class SimplySignSigningTests
 {
+    /// <summary>Requires a Certum account and accepts a username as the account identifier.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ValidateCertumAccount_MissingIdentityFailsAndUsernameIsAccepted()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var model = CreateModel(directory.FullName);
+            model.SimplySignEmail = null;
+            model.SafeSignEnvironment = "CERTUM_SIMPLYSIGN_EMAIL=\nCERTUM_USER_ID=\nCERTUM_USERNAME=\nCERTUM_SIMPLYSIGN_ACCESS_TOKEN=example-token";
+
+            await Assert.That(SimplySignSigning.GetValidationError(model)).IsEqualTo("Enter your Certum SimplySign email address or username.");
+
+            model.SimplySignEmail = "  certum-user  ";
+            await Assert.That(SimplySignSigning.GetValidationError(model)).IsNull();
+            var settings = new ProcessStartInfo();
+            SimplySignSigning.ConfigureEnvironment(settings, model);
+            await Assert.That(settings.Environment["CERTUM_SIMPLYSIGN_EMAIL"]).IsEqualTo("certum-user");
+
+            model.SimplySignEmail = null;
+            model.SafeSignEnvironment = "CERTUM_SIMPLYSIGN_EMAIL=\nCERTUM_USER_ID=\nCERTUM_USERNAME=environment-user";
+            await Assert.That(SimplySignSigning.GetCertumAccount(model)).IsEqualTo("environment-user");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Rejects a full release containing unsigned executable payloads.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task VerifyPackedPayloadAsync_UnsignedPayload_StopsPublishing()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string package = "sample-1.0.0-full.nupkg";
+            await using (var archive = await ZipFile.OpenAsync(Path.Combine(directory.FullName, package), ZipArchiveMode.Create, CancellationToken.None))
+            {
+                archive.CreateEntry("lib/app/unsigned.dll");
+            }
+
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "assets.win.json"), """[{"Type":"Full","RelativeFileName":"sample-1.0.0-full.nupkg"}]""");
+            var model = new VelopackModel();
+
+            var result = await Assert.That(() => SimplySignSigning.VerifyPackedPayloadAsync(directory.FullName, directory.FullName, "win", model, CancellationToken.None))
+                .Throws<InvalidOperationException>();
+            await Assert.That(result?.Message).Contains("unsigned.dll");
+
+            model.SignExclude = @"unsigned\.dll$";
+            await SimplySignSigning.VerifyPackedPayloadAsync(directory.FullName, directory.FullName, "win", model, CancellationToken.None);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Verifies signing children receive the acquired Certum session in place of the one-time code.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task ConfigureEnvironment_AcquiredCertumSession_OnlyPassesAccessToken()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var model = CreateModel(directory.FullName);
+            model.SafeSignEnvironment = "CERTUM_OTP=123456\nCERTUM_SIMPLYSIGN_REFRESH_TOKEN=example-refresh";
+            var settings = new ProcessStartInfo();
+
+            SimplySignSigning.ConfigureEnvironment(settings, model, certumAccessToken: "example-access");
+
+            await Assert.That(settings.Environment["CERTUM_SIMPLYSIGN_ACCESS_TOKEN"]).IsEqualTo("example-access");
+            await Assert.That(settings.Environment.ContainsKey("CERTUM_SIMPLYSIGN_OTP")).IsFalse();
+            await Assert.That(settings.Environment.ContainsKey("CERTUM_OTP")).IsFalse();
+            await Assert.That(settings.Environment.ContainsKey("CERTUM_SIMPLYSIGN_REFRESH_TOKEN")).IsFalse();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     /// <summary>Verifies a previously signed package is copied byte for byte.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]

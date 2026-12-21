@@ -31,6 +31,7 @@
     <PackageReference Include="CrissCross.WPF.UI" />
     <PackageReference Include="gong-wpf-dragdrop" />
     <PackageReference Include="FluentValidation" />
+    <PackageReference Include="SafeSign.Providers" />
     <PackageReference Update="Microsoft.SourceLink.GitHub" />
   </ItemGroup>
 
@@ -53,5 +54,22 @@
       <PackagePath>\</PackagePath>
     </None>
   </ItemGroup>
+
+  <PropertyGroup>
+    <SafeSignBundleDir>$(MSBuildProjectDirectory)\obj\safe-sign</SafeSignBundleDir>
+    <SafeSignBundleScript>$(MSBuildProjectDirectory)\..\..\.github\scripts\Bundle-SafeSign.ps1</SafeSignBundleScript>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT' and '$(MSBuildProjectName)' == 'Velopack.UI' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')">
+    <Content Include="$(SafeSignBundleDir)\tools\SafeSign\SafeSign.exe;$(SafeSignBundleDir)\tools\SafeSign\LICENSE.txt"
+             Link="tools\SafeSign\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="BundleSafeSign" BeforeTargets="PrepareForBuild"
+          Condition="'$(OS)' == 'Windows_NT' and '$(MSBuildProjectName)' == 'Velopack.UI' and '$(DesignTimeBuild)' != 'true' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')"
+          Inputs="$(SafeSignBundleScript);$(MSBuildProjectDirectory)\..\..\.github\scripts\SafeSign-LICENSE.txt"
+          Outputs="$(SafeSignBundleDir)\tools\SafeSign\SafeSign.exe;$(SafeSignBundleDir)\tools\SafeSign\LICENSE.txt">
+    <Exec Command="pwsh -NoProfile -NonInteractive -File &quot;$(SafeSignBundleScript)&quot; -PublishDirectory &quot;$(SafeSignBundleDir)&quot;" />
+  </Target>
 
 </Project>

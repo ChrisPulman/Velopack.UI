@@ -262,13 +262,50 @@
                                     <ui:StackPanel Orientation="Horizontal">
                                         <ui:StackPanel Width="198" Margin="0,0,8,0">
                                             <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="CHANNEL" />
-                                            <ui:TextBox Background="{x:Null}" Text="{Binding Channel, UpdateSourceTrigger=PropertyChanged}" />
+                                            <ui:ComboBox
+                                                AutomationProperties.Name="Channel"
+                                                IsEditable="True"
+                                                ItemsSource="{Binding WindowsChannelOptions}"
+                                                Text="{Binding Channel, UpdateSourceTrigger=PropertyChanged}" />
                                         </ui:StackPanel>
                                         <ui:StackPanel Width="198">
                                             <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="RUNTIME" />
                                             <ui:TextBox Background="{x:Null}" Text="{Binding Runtime, UpdateSourceTrigger=PropertyChanged}" />
                                         </ui:StackPanel>
                                     </ui:StackPanel>
+
+                                    <Expander Margin="0,4,0,0" Header="Additional channels">
+                                        <ui:StackPanel>
+                                            <DockPanel Margin="0,4,0,0">
+                                                <ui:Button
+                                                    Margin="4,0,0,0"
+                                                    DockPanel.Dock="Right"
+                                                    Command="{Binding AddReleaseChannelCommand}"
+                                                    CommandParameter="{Binding Text, ElementName=AdditionalChannelPicker}"
+                                                    Content="Add channel" />
+                                                <ui:ComboBox
+                                                    x:Name="AdditionalChannelPicker"
+                                                    AutomationProperties.Name="Additional channel"
+                                                    IsEditable="True"
+                                                    ItemsSource="{Binding WindowsChannelOptions}" />
+                                            </DockPanel>
+                                            <ItemsControl ItemsSource="{Binding AdditionalChannels}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <DockPanel Margin="0,4,0,0">
+                                                            <ui:Button
+                                                                DockPanel.Dock="Right"
+                                                                Command="{Binding DataContext.RemoveReleaseChannelCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                CommandParameter="{Binding}"
+                                                                Content="Remove" />
+                                                            <ui:TextBlock VerticalAlignment="Center" Text="{Binding}" />
+                                                        </DockPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <ui:TextBlock Margin="0,4,0,0" Text="All channels use the same package content and runtime." TextWrapping="Wrap" />
+                                        </ui:StackPanel>
+                                    </Expander>
 
                                     <ui:StackPanel Orientation="Horizontal">
                                         <ui:StackPanel Width="198" Margin="0,0,8,0">
@@ -337,46 +374,41 @@
                                         Checked="{Binding UseSimplySign}"
                                         Text="SafeSign signing" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN PROVIDER" />
-                                    <ui:ComboBox ItemsSource="{Binding SafeSignProviders}" SelectedItem="{Binding SafeSignProvider}" />
-                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN.EXE FULL PATH" />
+                                    <ui:ComboBox ItemsSource="{Binding SafeSignProviders}" SelectedItem="{Binding SafeSignProvider, ValidatesOnDataErrors=True}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN.EXE OVERRIDE (OPTIONAL)" />
                                     <ui:StackPanel Orientation="Horizontal">
                                         <ui:TextBox
                                             Width="318"
                                             Background="{x:Null}"
-                                            Text="{Binding SimplySignExecutablePath, UpdateSourceTrigger=PropertyChanged}" />
+                                            Text="{Binding SimplySignExecutablePath, ValidatesOnDataErrors=True, UpdateSourceTrigger=PropertyChanged}" />
                                         <ui:Button
                                             Margin="4,0,0,0"
                                             Command="{Binding SelectSimplySignExecutableCommand}"
                                             Content="Browse" />
                                     </ui:StackPanel>
-                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="CERTUM SIMPLYSIGN EMAIL (OPTIONAL)" />
-                                    <ui:TextBox Background="{x:Null}" Text="{Binding SimplySignEmail, UpdateSourceTrigger=PropertyChanged}" />
-                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="CERTUM AUTHENTICATOR CODE (NOT SAVED)" />
-                                    <ui:TextBox
-                                        Background="{x:Null}"
-                                        MaxLength="6"
-                                        Text="{Binding SimplySignToken, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="CERTUM EMAIL OR USERNAME" />
+                                    <ui:TextBox Background="{x:Null}" Text="{Binding SimplySignEmail, ValidatesOnDataErrors=True, UpdateSourceTrigger=PropertyChanged}" />
                                     <ui:TextBlock
                                         Margin="4"
-                                        Text="Select a SafeSign provider and executable. For Certum, enter an email and current six-digit code or configure CERTUM_SIMPLYSIGN_EMAIL / CERTUM_SIMPLYSIGN_OTP. Session credentials are not saved. Unsigned Windows payloads are signed before packaging. Clear other signing settings."
+                                        Text="Leave the executable override blank to use bundled SafeSign. Certum requires an email address or username. Velopack UI prompts for a six-digit code before signing when one is needed."
                                         TextWrapping="Wrap" />
 
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN TIMESTAMP URL" />
-                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignTimestampUrl, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignTimestampUrl, ValidatesOnDataErrors=True, UpdateSourceTrigger=PropertyChanged}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="FILE HASH" />
-                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignHash}" />
+                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignHash, ValidatesOnDataErrors=True}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="TIMESTAMP HASH" />
-                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignTimestampHash}" />
+                                    <ui:ComboBox ItemsSource="{Binding SafeSignHashes}" SelectedItem="{Binding SafeSignTimestampHash, ValidatesOnDataErrors=True}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SIGNATURE DESCRIPTION (OPTIONAL)" />
                                     <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignDescription, UpdateSourceTrigger=PropertyChanged}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SIGNATURE DESCRIPTION URL (OPTIONAL)" />
-                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignDescriptionUrl, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Background="{x:Null}" Text="{Binding SafeSignDescriptionUrl, ValidatesOnDataErrors=True, UpdateSourceTrigger=PropertyChanged}" />
                                     <ui:TextBlock Style="{StaticResource ResourceKey=Label}" Text="SAFESIGN SESSION ENVIRONMENT (NOT SAVED)" />
                                     <ui:TextBox
                                         MinHeight="72"
                                         AcceptsReturn="True"
                                         Background="{x:Null}"
-                                        Text="{Binding SafeSignEnvironment, UpdateSourceTrigger=PropertyChanged}"
+                                        Text="{Binding SafeSignEnvironment, ValidatesOnDataErrors=True, UpdateSourceTrigger=PropertyChanged}"
                                         TextWrapping="Wrap"
                                         VerticalScrollBarVisibility="Auto" />
                                     <ui:TextBlock Margin="4" Text="One NAME=value per line. Provider credentials and options apply only to this signing session." TextWrapping="Wrap" />

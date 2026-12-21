@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Json;
 
 namespace Velopack.UI;
 
@@ -18,6 +19,20 @@ namespace Velopack.UI;
 [SupportedOSPlatform("windows10.0.19041.0")]
 internal static class GitHubCliReleasePublisher
 {
+    private static readonly SemaphoreSlim SignInGate = new(1, 1);
+    private static readonly TimeSpan AuthTimeout = TimeSpan.FromMinutes(3);
+
+    private const string SignInInProgress = "GitHub CLI sign-in is running. Finish the terminal prompts, including pressing Enter when requested, and wait for sign-in to finish.";
+    private const string SignInRequired = "GitHub CLI needs a sign-in for github.com. Use 'Sign in with GitHub CLI' in Edit Connection and finish the terminal prompts.";
+    private const string AuthCheckFailed = "GitHub CLI could not verify its active account. Check the GitHub connection or run 'gh auth status --active --hostname github.com' for details.";
+
+    internal enum AuthenticationState
+    {
+        SignedIn,
+        SignInRequired,
+        CheckFailed,
+    }
+
     /// <summary>Creates a release or uploads assets to its existing GitHub release.</summary>
     /// <param name="connection">The repository and release configuration.</param>
     /// <param name="files">The release assets to upload.</param>
@@ -42,28 +57,100 @@ internal static class GitHubCliReleasePublisher
         var releaseExists = await ReleaseExistsAsync(repositorySelector, tagName, cancellationToken).ConfigureAwait(false);
         if (releaseExists)
         {
-            await UploadAssetsAsync(repositorySelector, tagName, files, cancellationToken).ConfigureAwait(false);
+            var payloads = new List<string>();
+            var indexes = new List<string>();
+            foreach (var file in files)
+            {
+                var name = Path.GetFileName(file);
+                var isIndex = name.Equals("RELEASES", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("RELEASES-", StringComparison.OrdinalIgnoreCase) ||
+                    (name.StartsWith("releases.", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+                (isIndex ? indexes : payloads).Add(file);
+            }
+
+            if (payloads.Count > 0)
+            {
+                await UploadAssetsAsync(repositorySelector, tagName, payloads, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (indexes.Count > 0)
+            {
+                await UploadAssetsAsync(repositorySelector, tagName, indexes, cancellationToken).ConfigureAwait(false);
+            }
+
             return;
         }
 
         await CreateReleaseAsync(repositorySelector, connection, files, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Opens GitHub CLI's interactive browser authentication flow.</summary>
-    internal static void StartInteractiveSignIn()
+    /// <summary>Reuses an active account or waits for GitHub CLI to complete a new sign-in.</summary>
+    internal static async Task SignInAsync()
     {
-        var startInfo = new ProcessStartInfo
+        if (!await SignInGate.WaitAsync(0).ConfigureAwait(false))
         {
-            FileName = "cmd.exe",
-            Arguments = "/k gh auth login --web --hostname github.com --scopes repo",
-            UseShellExecute = true,
-            WindowStyle = ProcessWindowStyle.Normal,
-        };
+            throw new InvalidOperationException(SignInInProgress);
+        }
 
-        Process.Start(startInfo);
+        try
+        {
+            var state = await CheckAuthenticationAsync(CancellationToken.None).ConfigureAwait(false);
+            if (state == AuthenticationState.SignedIn)
+            {
+                return;
+            }
+
+            if (state == AuthenticationState.CheckFailed)
+            {
+                throw new InvalidOperationException(AuthCheckFailed);
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = GetGitHubCliExecutable(),
+                ArgumentList = { "auth", "login", "--web", "--hostname", "github.com", "--scopes", "repo" },
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Normal,
+            };
+
+            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start GitHub CLI sign-in.");
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException("GitHub CLI sign-in did not complete. Check the terminal prompts and try again.");
+            }
+
+            await VerifyAuthenticationAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            SignInGate.Release();
+        }
     }
 
-    private static async Task EnsureGitHubCliReadyAsync(CancellationToken cancellationToken)
+    internal static async Task EnsureGitHubCliReadyAsync(CancellationToken cancellationToken)
+    {
+        if (SignInGate.CurrentCount == 0)
+        {
+            throw new InvalidOperationException(SignInInProgress);
+        }
+
+        await VerifyAuthenticationAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task VerifyAuthenticationAsync(CancellationToken cancellationToken)
+    {
+        var state = await CheckAuthenticationAsync(cancellationToken).ConfigureAwait(false);
+        switch (state)
+        {
+            case AuthenticationState.SignInRequired:
+                throw new InvalidOperationException(SignInRequired);
+            case AuthenticationState.CheckFailed:
+                throw new InvalidOperationException(AuthCheckFailed);
+        }
+    }
+
+    private static async Task<AuthenticationState> CheckAuthenticationAsync(CancellationToken cancellationToken)
     {
         var version = await RunGhAsync(["--version"], TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         if (version.ExitCode != 0)
@@ -71,13 +158,53 @@ internal static class GitHubCliReleasePublisher
             throw new InvalidOperationException("GitHub CLI was not found. Install GitHub CLI, then sign in with: gh auth login --web --hostname github.com --scopes repo");
         }
 
-        var authStatus = await RunGhAsync(["auth", "status", "--hostname", "github.com"], TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        if (authStatus.ExitCode == 0)
-        {
-            return;
-        }
+        var result = await RunGhAsync(["auth", "status", "--active", "--hostname", "github.com", "--json", "hosts"], AuthTimeout, cancellationToken, terminateOnTimeout: false).ConfigureAwait(false);
+        return result.ExitCode == 0 ? ReadAuthenticationState(result.StandardOutput) : AuthenticationState.CheckFailed;
+    }
 
-        throw new InvalidOperationException("GitHub CLI is not authenticated for github.com. Click 'Sign in with GitHub CLI' or run: gh auth login --web --hostname github.com --scopes repo");
+    /// <summary>Interprets the active account reported by GitHub CLI without exposing credentials.</summary>
+    internal static AuthenticationState ReadAuthenticationState(string output)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(output);
+            var hosts = document.RootElement.GetProperty("hosts");
+            if (!hosts.TryGetProperty("github.com", out var accounts))
+            {
+                return AuthenticationState.SignInRequired;
+            }
+
+            foreach (var account in accounts.EnumerateArray())
+            {
+                if (!account.GetProperty("active").GetBoolean())
+                {
+                    continue;
+                }
+
+                return account.GetProperty("state").GetString() switch
+                {
+                    "success" => AuthenticationState.SignedIn,
+                    "refresh_expired" => AuthenticationState.SignInRequired,
+                    "error" when account.TryGetProperty("error", out var error) && error.GetString()?.Contains("HTTP 401", StringComparison.Ordinal) == true
+                        => AuthenticationState.SignInRequired,
+                    _ => AuthenticationState.CheckFailed,
+                };
+            }
+
+            return AuthenticationState.SignInRequired;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return AuthenticationState.CheckFailed;
+        }
+    }
+
+    internal static async Task<string> GetAuthenticationTokenAsync(CancellationToken cancellationToken)
+    {
+        var result = await RunGhAsync(["auth", "token", "--hostname", "github.com"], AuthTimeout, cancellationToken, terminateOnTimeout: false).ConfigureAwait(false);
+        return result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput)
+            ? result.StandardOutput.Trim()
+            : throw new InvalidOperationException("GitHub CLI could not provide a session for GitHub Releases. Sign in with GitHub CLI in Edit Connection.");
     }
 
     private static async Task<bool> ReleaseExistsAsync(string repositorySelector, string tagName, CancellationToken cancellationToken)
@@ -162,13 +289,13 @@ internal static class GitHubCliReleasePublisher
         throw new InvalidOperationException($"{failurePrefix}: {result.CombinedOutput}");
     }
 
-    private static async Task<ProcessResult> RunGhAsync(IReadOnlyCollection<string> args, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<ProcessResult> RunGhAsync(IReadOnlyCollection<string> args, TimeSpan timeout, CancellationToken cancellationToken, bool terminateOnTimeout = true)
     {
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo
             {
-                FileName = "gh",
+                FileName = GetGitHubCliExecutable(),
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -206,7 +333,11 @@ internal static class GitHubCliReleasePublisher
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            TryKill(process);
+            if (terminateOnTimeout)
+            {
+                TryKill(process);
+            }
+
             return new ProcessResult(-1, string.Empty, $"GitHub CLI timed out after {timeout}.");
         }
 
@@ -218,6 +349,12 @@ internal static class GitHubCliReleasePublisher
 
     private static string Require(string? value, string message) =>
         string.IsNullOrWhiteSpace(value) ? throw new InvalidOperationException(message) : value.Trim();
+
+    private static string GetGitHubCliExecutable()
+    {
+        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GitHub CLI", "gh.exe");
+        return File.Exists(installed) ? installed : "gh.exe";
+    }
 
     private static void TryKill(Process process)
     {

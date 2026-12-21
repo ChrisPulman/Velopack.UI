@@ -4,6 +4,8 @@
 // See the LICENSE file in the project root for full license information.
 // </copyright>
 
+using System.IO;
+
 namespace Velopack.UI.Tests;
 
 /// <summary>
@@ -11,6 +13,54 @@ namespace Velopack.UI.Tests;
 /// </summary>
 public sealed class GitHubCliReleasePublisherTests
 {
+    /// <summary>Checks the active account and distinguishes authentication errors from a missing sign-in.</summary>
+    /// <param name="status">The JSON response from GitHub CLI.</param>
+    /// <param name="expected">The state Velopack UI should report.</param>
+    /// <returns>A task that completes after the assertion.</returns>
+    [Test]
+    [Arguments("""{"hosts":{"github.com":[{"active":false,"state":"error"},{"active":true,"state":"success"}]}}""", "SignedIn")]
+    [Arguments("""{"hosts":{}}""", "SignInRequired")]
+    [Arguments("""{"hosts":{"github.com":[{"active":true,"state":"refresh_expired"}]}}""", "SignInRequired")]
+    [Arguments("""{"hosts":{"github.com":[{"active":true,"state":"error","error":"HTTP 401: Bad credentials"}]}}""", "SignInRequired")]
+    [Arguments("""{"hosts":{"github.com":[{"active":true,"state":"timeout"}]}}""", "CheckFailed")]
+    [Arguments("unexpected output", "CheckFailed")]
+    public async Task ReadAuthenticationState_UsesTheActiveGitHubAccount(string status, string expected)
+    {
+        await Assert.That(GitHubCliReleasePublisher.ReadAuthenticationState(status).ToString()).IsEqualTo(expected);
+    }
+
+    /// <summary>Verifies the prior full package stays off the new GitHub release's feed.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task PrepareRelease_WithRemoteBaseline_OnlyIndexesNewFullAndDelta()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var feed = Path.Combine(directory.FullName, "releases.win.json");
+            var legacy = Path.Combine(directory.FullName, "RELEASES");
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "assets.win.json"), """
+                [{"RelativeFileName":"app-2.0.1-full.nupkg"},{"RelativeFileName":"app-2.0.1-delta.nupkg"},{"RelativeFileName":"app-win-Setup.exe"}]
+                """);
+            await File.WriteAllTextAsync(feed, """
+                {"Assets":[{"Type":"Full","FileName":"app-1.1.1-full.nupkg"},{"Type":"Full","FileName":"app-2.0.1-full.nupkg"},{"Type":"Delta","FileName":"app-2.0.1-delta.nupkg"}]}
+                """);
+            await File.WriteAllLinesAsync(legacy, ["hash app-1.1.1-full.nupkg 100", "hash app-2.0.1-full.nupkg 110", "hash app-2.0.1-delta.nupkg 10"]);
+
+            await GitHubReleaseArtifacts.PrepareAsync(directory.FullName, ["win"], CancellationToken.None);
+
+            var json = await File.ReadAllTextAsync(feed);
+            await Assert.That(json).DoesNotContain("app-1.1.1-full.nupkg");
+            await Assert.That(json).Contains("app-2.0.1-full.nupkg");
+            await Assert.That(json).Contains("app-2.0.1-delta.nupkg");
+            await Assert.That(await File.ReadAllTextAsync(legacy)).DoesNotContain("app-1.1.1-full.nupkg");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Verifies an empty upload is rejected before invoking GitHub CLI.
     /// </summary>

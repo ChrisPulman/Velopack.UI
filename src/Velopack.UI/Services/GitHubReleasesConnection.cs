@@ -240,10 +240,10 @@ public partial class GitHubReleasesConnection : WebConnectionBase
     {
         public Validator()
         {
-            this.RuleFor(c => c.Owner).NotEmpty();
-            this.RuleFor(c => c.Repository).NotEmpty();
-            this.RuleFor(c => c.TagName).NotEmpty();
-            this.RuleFor(c => c.Token).NotEmpty().When(static c => !c.UseGitHubCliAuthentication);
+            this.RuleFor(c => c.Owner).NotEmpty().WithMessage("Enter the GitHub repository owner in Edit Connection.");
+            this.RuleFor(c => c.Repository).NotEmpty().WithMessage("Enter the GitHub repository name in Edit Connection.");
+            this.RuleFor(c => c.TagName).NotEmpty().WithMessage("Enter the GitHub release tag in Edit Connection.");
+            this.RuleFor(c => c.Token).NotEmpty().WithMessage("Enter a GitHub token in Edit Connection.").When(static c => !c.UseGitHubCliAuthentication);
         }
     }
 }

@@ -102,7 +102,7 @@ Before using Velopack.UI, ensure your application is built and ready for packagi
 4) Configure Upload Location
    - Select a saved connection or Edit Connection to define a new one (see Publishing destinations).
 5) Configure Velopack Options
-   - Channel/runtime: define update channel and supported OS/architecture.
+   - Channel/runtime: select a Windows channel preset or type a custom name. Use **Additional channels** to build and publish several feeds in one run. Every channel uses the same staged files and **Runtime** setting. For architecture-specific builds, supply the matching published files and runtime in separate runs.
    - Delta Mode: choose BestSpeed, BestSize, or None.
    - Release notes/exclude/frameworks/shortcuts: maps directly to Velopack `vpk pack` options.
    - Signing: choose SafeSign and configure a certificate or provider, or configure a custom Velopack signing method.
@@ -166,6 +166,10 @@ Velopack supports multiple publishing options. In Velopack.UI, set the Upload Lo
 
 GitHub Releases uses GitHub CLI authentication by default. Install `gh`, run `gh auth login --web --hostname github.com --scopes repo`, then paste a repository URL such as `https://github.com/ChrisPulman/Velopack.UI` in the GitHub Releases connection editor. Velopack.UI uses `gh release create` for a new tag and `gh release upload --clobber` for an existing tag, so personal access tokens do not need to be stored in `.velo` files.
 
+In **Edit Connection**, **Sign in with GitHub CLI** checks your saved account first. If GitHub CLI opens a terminal, press Enter there when prompted and wait for the terminal sign-in to finish. Velopack UI then reuses the active account saved by GitHub CLI.
+
+For GitHub publishing, Velopack.UI retrieves the previous release's full package for each selected channel from the repository and builds in a fresh working directory. The local `Releases` folder receives the new artifacts. Set **Delta Mode** to **BestSpeed** or **BestSize** to generate deltas when the channel has a previous release. A new channel starts with a full package. The feed attached to each GitHub release lists the packages uploaded to that release.
+
 For exact configuration strings and provider‑specific options, refer to the Velopack packaging docs: [Velopack Packaging](https://docs.velopack.io/category/packaging)
 
 
@@ -187,7 +191,7 @@ For exact configuration strings and provider‑specific options, refer to the Ve
 
 #### Install and configure
 
-Use SafeSign 1.5.0 or later. Install the .NET tool from PowerShell (requires a compatible .NET SDK), or download the Windows executable for your architecture from the [SafeSign releases](https://github.com/glennawatson/SafeSign/releases).
+Windows x64 builds and installers bundle SafeSign 1.5.0 under `tools/SafeSign`, including its [MIT license](https://github.com/glennawatson/SafeSign/blob/v1.5.0/LICENSE). Leave **SafeSign.exe Override (Optional)** blank to use it. The build downloads the pinned upstream Windows x64 archive and verifies its SHA-256 before inclusion. Existing saved executable paths remain explicit overrides. For another version or architecture, install the .NET tool from PowerShell (requires a compatible .NET SDK), or download an executable from the [SafeSign releases](https://github.com/glennawatson/SafeSign/releases).
 
 ```powershell
 dotnet tool install --global SafeSign
@@ -201,7 +205,7 @@ When the global tool is already installed, use `dotnet tool update --global Safe
 
 1. Open or create a `.velo` project and add your application binaries to **Installer Package Content**.
 2. In the Velopack options, clear **Sign Params**, **Sign Template**, and **Azure Trusted Sign File**. Enable **SafeSign signing** for automatic signing during packaging.
-3. Choose **SafeSign Provider** and browse to **SafeSign.exe Full Path**.
+3. Choose **SafeSign Provider**. Optionally browse to **SafeSign.exe Override (Optional)** to use your own executable.
 4. Enter the settings for your selected provider from the examples below into **SafeSign Session Environment (Not Saved)**, or supply them in the environment before starting Velopack.UI.
 5. Configure the signature options and any **Sign Exclude** pattern. Select **Generate MSI installer** if you want Windows Installer output, and leave **No Installer** unchecked.
 6. Test the configuration with **Sign a copy of a file**. Once satisfied, choose your publishing destination and use **Publish Complete Setup** or **Publish Only Update Files**.
@@ -217,7 +221,7 @@ When the global tool is already installed, use `dotnet tool update --global Safe
 | Sign Exclude | Optional regular expression applied to automatic signing paths. Example: `(?i)[\\/]third-party[\\/]` excludes files beneath a folder named `third-party`. |
 | Sign a copy of a file | Select a format supported by SafeSign and a new destination with the same extension. Uses the configured provider, digests, timestamp and metadata independently of a packaging run. |
 
-Velopack modifies executable resources before it invokes SafeSign for PE payloads. Additional supported formats are signed in the staging folder before creation of the release. Setup EXE and optional MSI are signed after generation. The original application files remain intact. The signing hook invokes SafeSign serially. Existing signatures are preserved, including when a standalone copy is made. Windows Authenticode checks and SafeSign's format-specific signing checks run before a new signed file replaces its staging copy.
+Velopack modifies executable resources before it invokes SafeSign for PE payloads. The other supported formats are signed in staging before the release package is created. Setup EXE and optional MSI are signed after generation. The original application files remain intact, and existing signatures are preserved. Before publishing with SafeSign enabled, Velopack.UI checks the signable files in the full package and stops if a file is unsigned or its signature is invalid. An explicit **Sign Exclude** still applies.
 
 The Velopack-generated full and delta `.nupkg` files are managed update containers. Their bytes, the embedded Setup payload and the release indexes must agree. Do not re-sign or modify those files in the `Releases` folder after packaging. If you need a separate signed NuGet archive for another distribution channel, sign a copy outside the Velopack release feed.
 
@@ -231,14 +235,14 @@ The examples target the SafeSign 1.5.0 provider implementation and Velopack.UI's
 
 ##### 1. Certum SimplySign Cloud — `certum`
 
-Set the account email in the **Certum SimplySign Email** field, or use an environment variable. For a build that signs several artifacts, configure reusable authentication, for example an authorized refresh token, and leave the authenticator code field empty.
+When Certum is selected, supply an account email address or username in **Certum Email or Username**, `CERTUM_SIMPLYSIGN_EMAIL`, `CERTUM_USER_ID`, or `CERTUM_USERNAME`. When you publish or sign a copy without configured signing credentials, Velopack.UI shows the account in the authenticator dialog, requests a six-digit code, and uses the resulting Certum session for all files in that operation.
 
 ```text
 CERTUM_SIMPLYSIGN_EMAIL=developer@example.com
 CERTUM_SIMPLYSIGN_REFRESH_TOKEN=<refresh-token>
 ```
 
-Authentication alternatives include `CERTUM_SIMPLYSIGN_TOTP_SECRET` (Base32 secret), `CERTUM_OTP_URI` (complete authenticator URI), and `CERTUM_SIMPLYSIGN_ACCESS_TOKEN` (a valid access token). Use `CERTUM_SIMPLYSIGN_OTP` or the six-digit code field for a single signing operation. A one-time code may expire or be consumed before a multi-file build finishes. Optional selectors are `CERTUM_SIMPLYSIGN_CARD_SERIAL` and `CERTUM_CERT_FINGERPRINT` (SHA-256 fingerprint), with `CERTUM_SIMPLYSIGN_ENDPOINT` available for a custom service endpoint. For provisioned integrations, SafeSign also accepts `CERTUM_SIMPLYSIGN_CERTIFICATE_CHAIN_PATH`, `CERTUM_SIMPLYSIGN_CLIENT_ID` and `CERTUM_SIMPLYSIGN_CLIENT_SECRET`. Use the timestamp URL your Certum account recommends.
+Authentication alternatives include `CERTUM_SIMPLYSIGN_TOTP_SECRET` (Base32 secret), `CERTUM_OTP_URI` (complete authenticator URI), `CERTUM_SIMPLYSIGN_OTP` (a current six-digit code), and `CERTUM_SIMPLYSIGN_ACCESS_TOKEN` (a valid access token). Optional selectors are `CERTUM_SIMPLYSIGN_CARD_SERIAL` and `CERTUM_CERT_FINGERPRINT` (SHA-256 fingerprint), with `CERTUM_SIMPLYSIGN_ENDPOINT` available for a custom service endpoint. For provisioned integrations, SafeSign also accepts `CERTUM_SIMPLYSIGN_CERTIFICATE_CHAIN_PATH`, `CERTUM_SIMPLYSIGN_CLIENT_ID` and `CERTUM_SIMPLYSIGN_CLIENT_SECRET`. Use the timestamp URL your Certum account recommends.
 
 ##### 2. Local PKCS #12 certificate or PEM — `file`
 

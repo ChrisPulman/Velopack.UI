@@ -1,0 +1,26 @@
+<Window
+    x:Class="Velopack.UI.CertumCodeWindow"
+    x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="https://github.com/reactivemarbles/CrissCross.ui"
+    Title="Certum verification"
+    Width="400"
+    SizeToContent="Height"
+    ResizeMode="NoResize"
+    ShowInTaskbar="False"
+    Background="{DynamicResource ApplicationBackgroundBrush}"
+    Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+    <StackPanel Margin="24">
+        <ui:TextBlock Text="Enter the six-digit code from Certum SimplySign." TextWrapping="Wrap" />
+        <Label Margin="0,12,0,4" Padding="0" Target="{Binding ElementName=AccountInput}" Content="Email address or username" />
+        <ui:TextBox x:Name="AccountInput" AutomationProperties.IsRequiredForForm="True" MinHeight="32" />
+        <Label Margin="0,12,0,4" Padding="0" Target="{Binding ElementName=CodeInput}" Content="Verification code" />
+        <PasswordBox x:Name="CodeInput" AutomationProperties.IsRequiredForForm="True" MinHeight="32" />
+        <ui:TextBlock x:Name="ValidationMessage" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+        <StackPanel Margin="0,20,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+            <ui:Button MinWidth="80" Margin="0,0,8,0" Content="OK" IsDefault="True" Click="Accept_Click" />
+            <ui:Button MinWidth="80" Content="Cancel" IsCancel="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>
