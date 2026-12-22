@@ -864,14 +864,14 @@ public partial class MainViewModel : RxObject
                 throw;
             }
 
-            Directory.Delete(backup, recursive: true);
+            TemporaryReleaseDirectory.Delete(backup);
         }
         finally
         {
             // Preserve the backup if restoring the original directory failed.
             if (!Directory.Exists(backup))
             {
-                Directory.Delete(workspace, recursive: true);
+                TemporaryReleaseDirectory.Delete(workspace);
             }
         }
 
