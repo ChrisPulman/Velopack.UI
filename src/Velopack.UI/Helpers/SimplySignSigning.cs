@@ -604,6 +604,18 @@ internal static class SimplySignSigning
 
     private static async Task<(bool Signed, bool Timestamped)> InspectAuthenticodeAsync(string file, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsVelopackPe(file))
+        {
+            var (trust, timestamped) = NativeMethods.InspectAuthenticode(file);
+            return trust switch
+            {
+                0 or 0x800B0109 or 0x800B010A or 0x800B0101 => (true, timestamped),
+                0x800B0100 => (false, false), // TRUST_E_NOSIGNATURE.
+                _ => throw new InvalidOperationException($"The file '{file}' has an invalid Authenticode signature (0x{trust:X8}). Signing was stopped to preserve the original file."),
+            };
+        }
+
         var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
         var probe = CreateChildProcess(powershell, new ProcessStartInfo());
         probe.Environment[FileVariable] = file;

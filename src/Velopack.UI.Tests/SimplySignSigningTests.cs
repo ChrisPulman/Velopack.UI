@@ -15,6 +15,17 @@ namespace Velopack.UI.Tests;
 /// <summary>Verifies SafeSign configuration, secret handling, and signature preservation.</summary>
 public sealed class SimplySignSigningTests
 {
+    /// <summary>Verifies Windows identifies an unsigned managed executable without a timestamp.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task NativeAuthenticode_UnsignedAssemblyIsNotTimestamped()
+    {
+        var (trust, timestamped) = NativeMethods.InspectAuthenticode(typeof(SimplySignSigningTests).Assembly.Location);
+
+        await Assert.That(trust).IsEqualTo(0x800B0100u);
+        await Assert.That(timestamped).IsFalse();
+    }
+
     /// <summary>Requires a Certum account and accepts a username as the account identifier.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
