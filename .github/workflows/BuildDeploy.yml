@@ -1,8 +1,8 @@
 name: Signed Windows release
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main, master]
 
 permissions:
   contents: read
