@@ -7,20 +7,10 @@ function Invoke-Checked([string] $Command, [string[]] $Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Command failed with exit code $LASTEXITCODE." }
 }
 
-# Reject non-stable tags before any signing or publishing operations.
-if ($env:RELEASE_TAG -notmatch '\A[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
-    throw 'Release tag must be MAJOR.MINOR.PATCH, vMAJOR.MINOR.PATCH or VMAJOR.MINOR.PATCH (stable only).'
-}
-$version = $env:RELEASE_TAG.TrimStart([char[]]'vV')
-$numericVersion = [version]$version
-if (@($numericVersion.Major, $numericVersion.Minor, $numericVersion.Build) | Where-Object { $_ -gt 65534 }) {
-    throw 'Release version components must fit Windows assembly version fields (0-65534).'
-}
-Assert-SigningConfiguration
 foreach ($name in @('GITHUB_REPOSITORY', 'GH_TOKEN', 'RUNNER_TEMP')) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing required environment variable: $name." }
 }
-Get-Command gh, dotnet, pwsh -ErrorAction Stop | Out-Null
+Get-Command git, gh, dotnet, pwsh -ErrorAction Stop | Out-Null
 $repository = $env:GITHUB_REPOSITORY
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Set-Location -LiteralPath $repoRoot
@@ -33,21 +23,45 @@ $verifyDir = Join-Path $workRoot 'verify'
 New-Item -ItemType Directory -Path $publishDir, $releaseDir | Out-Null
 
 try {
+    # Without an explicitly provisioned signer, use the hash-pinned build shipped with the app.
+    if ([string]::IsNullOrWhiteSpace($env:SAFESIGN_PATH)) {
+        $signerDir = Join-Path $workRoot 'signer'
+        & "$PSScriptRoot/Bundle-SafeSign.ps1" -PublishDirectory $signerDir
+        $env:SAFESIGN_PATH = Join-Path $signerDir 'tools/SafeSign/SafeSign.exe'
+        $env:SAFESIGN_SHA256 = (Get-FileHash -LiteralPath $env:SAFESIGN_PATH -Algorithm SHA256).Hash
+    }
+    Assert-SigningConfiguration
+
+    Invoke-Checked 'dotnet' @('restore', 'src/Velopack.UI.Solution.slnx')
+    $commit = (& git rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the commit being released.' }
+    $version = "$env:RELEASE_VERSION".Trim().TrimStart([char[]]'vV')
+    if ($version -eq '') {
+        $version = (& dotnet msbuild src/Velopack.UI/Velopack.UI.csproj -t:GetBuildVersion -getProperty:BuildVersionSimple | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot calculate the release version from version.json.' }
+    }
+    if ($version -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw "Release version must be MAJOR.MINOR.PATCH (stable only), not '$version'." }
+    $numericVersion = [version]$version
+    if (@($numericVersion.Major, $numericVersion.Minor, $numericVersion.Build) | Where-Object { $_ -gt 65534 }) {
+        throw 'Release version components must fit Windows assembly version fields (0-65534).'
+    }
+    $tag = "V$version"
+    if (@(& git tag --list) -contains $tag) { throw "Tag $tag already exists. Merge new changes or enter a higher version." }
+    Write-Host "Releasing $tag from commit $commit."
+
     $releasesJson = & gh api --paginate --slurp "repos/$repository/releases?per_page=100"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot list GitHub releases.' }
     $releases = @($releasesJson | ConvertFrom-Json | ForEach-Object { $_ } | ForEach-Object { $_ })
-    $current = @($releases | Where-Object { $_.tag_name -eq $env:RELEASE_TAG })
-    if ($current.Count -ne 1 -or $current[0].draft -or $current[0].prerelease) { throw 'Target must be an existing published stable GitHub release.' }
 
-    # The new published release has no update assets yet. Select a completed prior
-    # release explicitly rather than treating a download/network failure as bootstrap.
+    # Select the newest completed release explicitly rather than treating a
+    # download/network failure as bootstrap.
     $previous = $null
     foreach ($release in $releases) {
-        if ($release.draft -or $release.prerelease -or $release.tag_name -eq $env:RELEASE_TAG) { continue }
+        if ($release.draft -or $release.prerelease) { continue }
         if ($release.tag_name -notmatch '\A[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { continue }
         if ('releases.win.json' -notin @($release.assets | ForEach-Object { $_.name })) { continue }
         $candidateVersion = [version]$release.tag_name.TrimStart([char[]]'vV')
-        if ($candidateVersion -ge $numericVersion) { throw 'Release version must increase beyond every completed stable Windows release.' }
+        if ($candidateVersion -ge $numericVersion) { throw "Release version $version must be higher than the existing release $($release.tag_name)." }
         if ($null -eq $previous -or $candidateVersion -gt [version]$previous.tag_name.TrimStart([char[]]'vV')) { $previous = $release }
     }
     if ($null -ne $previous) {
@@ -55,7 +69,6 @@ try {
         if (@(Get-ChildItem -LiteralPath $releaseDir -Filter '*-full.nupkg').Count -eq 0) { throw 'Prior stable release has no full package for delta generation.' }
     }
 
-    Invoke-Checked 'dotnet' @('restore', 'src/Velopack.UI.Solution.slnx')
     Invoke-Checked 'dotnet' @('build', 'src/Velopack.UI.Solution.slnx', '--configuration', 'Release', '--no-restore', '--warnaserror')
     Invoke-Checked 'dotnet' @('run', '--project', 'src/Velopack.UI.Tests/Velopack.UI.Tests.csproj', '--configuration', 'Release', '--no-build', '--', '--report-trx', '--results-directory', (Join-Path $workRoot 'test-results'))
     # ReleaseVersion selects SDK attributes instead of Git-derived attributes.
@@ -64,18 +77,20 @@ try {
     Invoke-Checked 'dotnet' (@('publish', 'src/Velopack.UI/Velopack.UI.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '--output', $publishDir, '--warnaserror', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false') + $versionProperties)
     foreach ($binary in @('Velopack.UI.dll', 'Velopack.UI.exe')) {
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $publishDir $binary))
-        if ($info.FileVersion -ne "$version.0" -or $info.ProductVersion -ne $version) { throw "Published $binary version does not match the release tag." }
+        if ($info.FileVersion -ne "$version.0" -or $info.ProductVersion -ne $version) { throw "Published $binary version does not match the release version." }
     }
 
-    # Sign additional payloads before packing, including scripts and nested installers that
-    # Velopack's PE-only payload scan does not visit. Keep valid vendor signatures.
-    $signableExtensions = @('.efi', '.msi', '.msp', '.mst', '.cab', '.cat', '.ps1', '.psm1', '.psd1', '.ps1xml', '.vbs', '.vbe', '.js', '.wsf')
-    foreach ($file in Get-ChildItem -LiteralPath $publishDir -Recurse -File | Where-Object { $_.Extension.ToLowerInvariant() -in $signableExtensions }) {
-        Invoke-ReleaseSigning $file.FullName
-    }
+    # Sign the whole payload on one provider session: PE files plus scripts and nested
+    # installers that Velopack's scan does not visit. Velopack then skips the signed files.
+    $signableExtensions = @('.exe', '.dll', '.efi', '.msi', '.msp', '.mst', '.cab', '.cat', '.ps1', '.psm1', '.psd1', '.ps1xml', '.vbs', '.vbe', '.js', '.wsf')
+    $payload = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File | Where-Object { $_.Extension.ToLowerInvariant() -in $signableExtensions })
+    Update-CertumAccessToken
+    Invoke-ReleaseSigning $payload.FullName
     Invoke-Checked 'dotnet' @('tool', 'install', 'vpk', '--version', '1.2.161', '--tool-path', (Join-Path $workRoot 'tools'))
     $vpk = Join-Path $workRoot 'tools/vpk.exe'
-    # Velopack signs EXE/DLL after resource edits, and signs installer artifacts.
+    # Velopack signs the executables it adds or edits, and the installer.
+    # Renew the short-lived login because delta generation precedes installer signing.
+    Update-CertumAccessToken
     # Velopack supplies a quoted path for {{file}}. Secrets stay in inherited env.
     $signScript = Join-Path $PSScriptRoot 'Sign-ReleaseFile.ps1'
     $env:VPK_SIGN_TEMPLATE = 'pwsh -NoProfile -NonInteractive -File "' + $signScript + '" -FilePath {{file}}'
@@ -108,13 +123,21 @@ try {
     }
     Assert-ReleaseSignature $installers[0].FullName
 
-    # Upload payloads first and the index last. Keep the release title/body/tag;
-    # never create a second release or replace its other assets.
-    $payloads = @($fullPackages + $deltaPackages + $installers + @(Get-ChildItem -LiteralPath $releaseDir -Filter '*-Portable.zip'))
-    Invoke-Checked 'gh' (@('release', 'upload', $env:RELEASE_TAG, '--repo', $repository, '--clobber') + @($payloads.FullName))
-    Invoke-Checked 'gh' @('release', 'upload', $env:RELEASE_TAG, $manifestPath, '--repo', $repository, '--clobber')
-    Write-Host "Signed Windows $version published to https://github.com/$repository/releases/tag/$($env:RELEASE_TAG)"
+    # Match releases published by the application: the legacy index also lists only this version.
+    $legacyIndexPath = Join-Path $releaseDir 'RELEASES'
+    $legacyEntries = @(Get-Content -LiteralPath $legacyIndexPath | Where-Object { $_ -match ('-' + [regex]::Escape($version) + '-(full|delta)\.nupkg ') })
+    if ($legacyEntries.Count -eq 0) { throw 'Legacy RELEASES index does not advertise the new package.' }
+    Set-Content -LiteralPath $legacyIndexPath -Value $legacyEntries -Encoding utf8NoBOM
+
+    # gh uploads every asset to a draft and publishes it only when all uploads succeed,
+    # so clients never see an incomplete release.
+    $assets = @($fullPackages + $deltaPackages + $installers + @(Get-ChildItem -LiteralPath $releaseDir -Filter '*-Portable.zip')).FullName
+    $assets += @($manifestPath, (Join-Path $releaseDir 'assets.win.json'), $legacyIndexPath)
+    $notes = @('--generate-notes')
+    if ($null -ne $previous) { $notes += @('--notes-start-tag', $previous.tag_name) }
+    Invoke-Checked 'gh' (@('release', 'create', $tag) + $assets + @('--repo', $repository, '--target', $commit, '--title', $tag, '--latest') + $notes)
+    Write-Host "Signed Windows $version published to https://github.com/$repository/releases/tag/$tag"
 }
 finally {
-    Remove-Item Env:VPK_SIGN_TEMPLATE -ErrorAction SilentlyContinue
+    Remove-Item Env:VPK_SIGN_TEMPLATE, Env:CERTUM_SIMPLYSIGN_ACCESS_TOKEN -ErrorAction SilentlyContinue
 }

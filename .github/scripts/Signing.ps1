@@ -21,11 +21,30 @@ function Assert-SigningConfiguration {
     }
 }
 
-function Invoke-ReleaseSigning([string] $Path) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    # Preserve signatures from other publishers. Broken signatures require investigation.
-    if ($signature.Status -in @('Valid', 'NotTrusted')) { return }
-    if ($signature.Status -ne 'NotSigned') { throw "Refusing to replace an invalid signature: $Path ($($signature.Status))." }
+# Logs in once and shares the session with every SafeSign process. A login per file
+# would replay the same one-time code, which is valid for only one login.
+function Update-CertumAccessToken {
+    if ($env:SAFESIGN_PROVIDER -ne 'certum' -or [string]::IsNullOrWhiteSpace($env:CERTUM_SIMPLYSIGN_TOTP_SECRET)) { return }
+    $env:CERTUM_SIMPLYSIGN_ACCESS_TOKEN = $null
+    $token = & dotnet run (Join-Path $PSScriptRoot 'Get-CertumToken.cs') | Select-Object -Last 1
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) { throw 'Certum SimplySign login failed. Check the account email, TOTP secret and system clock.' }
+    Write-Host "::add-mask::$token"
+    $env:CERTUM_SIMPLYSIGN_ACCESS_TOKEN = $token
+}
+
+function Get-UnsignedFile([string[]] $Path) {
+    foreach ($file in $Path) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        # Preserve signatures from other publishers. Broken signatures require investigation.
+        if ($signature.Status -in @('Valid', 'NotTrusted')) { continue }
+        if ($signature.Status -ne 'NotSigned') { throw "Refusing to replace an invalid signature: $file ($($signature.Status))." }
+        $file
+    }
+}
+
+function Invoke-ReleaseSigning([string[]] $Path) {
+    $unsigned = @(Get-UnsignedFile $Path)
+    if ($unsigned.Count -eq 0) { return }
     # SafeSign 1.1 uses these names; retain the documented aliases in workflow configuration.
     $aliases = @{
         SAFESIGN_CERT_FILE = 'SAFESIGN_FILE_PATH'
@@ -40,9 +59,19 @@ function Invoke-ReleaseSigning([string] $Path) {
             [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($aliases[$name]))
         }
     }
-    & $env:SAFESIGN_PATH sign $Path --provider $env:SAFESIGN_PROVIDER --hash SHA256 --timestamp-url $env:SIGNING_TIMESTAMP_URL
-    if ($LASTEXITCODE -ne 0) { throw 'SafeSign signing failed.' }
-    Assert-ReleaseSignature $Path
+    # Retry only files left unsigned, because signing and timestamp services can fail briefly.
+    $remaining = $unsigned
+    for ($attempt = 1; $remaining.Count -gt 0; $attempt++) {
+        if ($attempt -gt 3) { throw "SafeSign signing failed for $($remaining.Count) file(s)." }
+        if ($attempt -gt 1) { Start-Sleep -Seconds 15 }
+        # Batches keep the command line below the Windows length limit.
+        for ($index = 0; $index -lt $remaining.Count; $index += 50) {
+            $batch = @($remaining | Select-Object -Skip $index -First 50)
+            & $env:SAFESIGN_PATH sign @batch --provider $env:SAFESIGN_PROVIDER --hash SHA256 --timestamp-url $env:SIGNING_TIMESTAMP_URL
+        }
+        $remaining = @(Get-UnsignedFile $remaining)
+    }
+    foreach ($file in $unsigned) { Assert-ReleaseSignature $file }
 }
 
 function Assert-ReleaseSignature([string] $Path) {
