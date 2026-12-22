@@ -16,7 +16,12 @@ internal static unsafe partial class NativeMethods
     /// <summary>Checks the signature using Windows' Authenticode trust provider.</summary>
     /// <param name="file">The signed file.</param>
     /// <returns>The numeric Windows trust result.</returns>
-    internal static uint VerifyAuthenticode(string file)
+    internal static uint VerifyAuthenticode(string file) => InspectAuthenticode(file).Trust;
+
+    /// <summary>Checks Authenticode trust and whether Windows found a timestamp countersigner.</summary>
+    /// <param name="file">The file to inspect.</param>
+    /// <returns>The trust result and timestamp status.</returns>
+    internal static (uint Trust, bool Timestamped) InspectAuthenticode(string file)
     {
         var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
         fixed (char* path = file)
@@ -33,7 +38,15 @@ internal static unsafe partial class NativeMethods
             };
             try
             {
-                return WinVerifyTrust(-1, &action, &data);
+                var trust = WinVerifyTrust(-1, &action, &data);
+                if (data.StateData == 0)
+                {
+                    return (trust, false);
+                }
+
+                var provider = WTHelperProvDataFromStateData(data.StateData);
+                var timestamp = provider == 0 ? 0 : WTHelperGetProvSignerFromChain(provider, 0, 1, 0);
+                return (trust, timestamp != 0);
             }
             finally
             {
@@ -46,6 +59,14 @@ internal static unsafe partial class NativeMethods
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("wintrust.dll", EntryPoint = "WinVerifyTrust")]
     private static partial uint WinVerifyTrust(nint window, Guid* action, TrustData* data);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("wintrust.dll")]
+    private static partial nint WTHelperProvDataFromStateData(nint stateData);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("wintrust.dll")]
+    private static partial nint WTHelperGetProvSignerFromChain(nint provider, uint signerIndex, int counterSigner, uint counterSignerIndex);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct TrustFileInfo
