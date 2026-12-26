@@ -19,7 +19,7 @@
     <PackageVersion Include="SafeSign.Providers" Version="1.5.0" />
     <PackageVersion Include="TUnit" Version="1.95.10" />
     <PackageVersion Include="Velopack" Version="$(VelopackVersion)" />
-    <PackageVersion Include="Roslynator.Analyzers" Version="5.1.0" />
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.1.1" />
     <PackageVersion Include="StyleSharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
     <PackageVersion Include="PerformanceSharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
     <PackageVersion Include="SecuritySharp.Analyzers" Version="$(RoslynAnalysersVersion)" />
