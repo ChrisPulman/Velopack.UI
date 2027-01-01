@@ -15,7 +15,7 @@
     <PackageVersion Include="Nerdbank.GitVersioning" Version="3.10.94" />
     <PackageVersion Include="Octokit" Version="14.0.0" />
     <PackageVersion Include="ReactiveUI.Primitives" Version="11.2.0" />
-    <PackageVersion Include="ReactiveUI.SourceGenerators" Version="7.2.0" />
+    <PackageVersion Include="ReactiveUI.SourceGenerators" Version="8.0.1" />
     <PackageVersion Include="SafeSign.Providers" Version="1.5.0" />
     <PackageVersion Include="TUnit" Version="1.95.10" />
     <PackageVersion Include="Velopack" Version="$(VelopackVersion)" />
